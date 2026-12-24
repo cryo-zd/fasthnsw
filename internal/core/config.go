@@ -38,8 +38,7 @@ type Config struct {
 	Metric Metric
 	Dim    int
 	M      int
-	// EfConstruction is kept as a backward-compatible alias for ConstructionL
-	// when ConstructionL is zero.
+	// EfConstruction supplies ConstructionL when ConstructionL is zero.
 	EfConstruction int
 	// K0 is Algorithm 6's initial approximate KNNG size.
 	K0 int

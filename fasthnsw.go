@@ -26,10 +26,6 @@ type Result = core.Result
 // search. Its fields are intentionally private to keep the public API stable.
 type Index = core.Index
 
-// ErrNotImplemented is reserved for public API methods that may be introduced
-// before their full implementation is available.
-var ErrNotImplemented = core.ErrNotImplemented
-
 // ErrIndexNotBuilt is returned by Search when an index has vectors but no
 // searchable graph metadata yet.
 var ErrIndexNotBuilt = core.ErrIndexNotBuilt
