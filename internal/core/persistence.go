@@ -7,24 +7,8 @@ import (
 	"math"
 )
 
-const (
-	persistenceVersion = uint32(1)
-
-	maxPersistedCount        = 1<<31 - 1
-	maxPersistedDimension    = 1 << 20
-	maxPersistedVectorValues = 1 << 30
-	maxPersistedLayers       = 1024
-	maxPersistedDegree       = 1 << 20
-)
-
-var (
-	persistenceMagic = [...]byte{'F', 'H', 'N', 'S', 'W', 'I', 'D', 'X'}
-	persistenceOrder = binary.LittleEndian
-)
-
-// save writes the index-owned representation directly. It intentionally does
-// not rebuild, re-normalize, or re-prune data: persistence should preserve the
-// exact graph that Search used before saving.
+// save writes the index-owned representation directly: persistence preserves
+// the exact graph that Search used before saving.
 func (idx *Index) save(w io.Writer) error {
 	if err := validatePersistableIndex(idx); err != nil {
 		return err
@@ -252,6 +236,96 @@ func loadIndex(r io.Reader) (*Index, error) {
 	return idx, nil
 }
 
+func validatePersistableIndex(idx *Index) error {
+	if !idx.graphReady {
+		return ErrIndexNotBuilt
+	}
+	if idx.count <= 0 {
+		return fmt.Errorf("fasthnsw: index has no vectors")
+	}
+	if idx.dim <= 0 {
+		return fmt.Errorf("fasthnsw: index dimension must be positive")
+	}
+	if idx.count > maxPersistedCount {
+		return fmt.Errorf("fasthnsw: vector count %d exceeds persistence limit %d", idx.count, maxPersistedCount)
+	}
+	if idx.dim > maxPersistedDimension {
+		return fmt.Errorf("fasthnsw: dimension %d exceeds persistence limit %d", idx.dim, maxPersistedDimension)
+	}
+	if _, err := checkedVectorValueCount(idx.count, idx.dim); err != nil {
+		return err
+	}
+	if idx.maxLayer < 0 || idx.maxLayer >= maxPersistedLayers {
+		return fmt.Errorf("fasthnsw: max layer %d out of persistence range", idx.maxLayer)
+	}
+	if err := validateGraphShape(idx.dim, idx.count, idx.vectors, idx.levels, idx.layers, idx.entryPoint, idx.maxLayer); err != nil {
+		return err
+	}
+	if err := validatePersistedConfigForWrite(idx.cfg); err != nil {
+		return err
+	}
+	return validateLayerAdjacency(idx.cfg, idx.levels, idx.layers, idx.count, idx.entryPoint, idx.maxLayer)
+}
+
+func validateLoadedIndex(idx *Index, maxSeenLevel int) error {
+	if err := validateGraphShape(idx.dim, idx.count, idx.vectors, idx.levels, idx.layers, idx.entryPoint, idx.maxLayer); err != nil {
+		return err
+	}
+	if idx.levels[idx.entryPoint] != idx.maxLayer {
+		return fmt.Errorf("fasthnsw: entry point level %d does not match max layer %d", idx.levels[idx.entryPoint], idx.maxLayer)
+	}
+	if maxSeenLevel != idx.maxLayer {
+		return fmt.Errorf("fasthnsw: max level in assignments %d does not match max layer %d", maxSeenLevel, idx.maxLayer)
+	}
+	return validateLayerAdjacency(idx.cfg, idx.levels, idx.layers, idx.count, idx.entryPoint, idx.maxLayer)
+}
+
+func validatePersistedConfigForWrite(cfg Config) error {
+	if _, err := normalizeConfig(cfg); err != nil {
+		return fmt.Errorf("fasthnsw: invalid index config: %w", err)
+	}
+	if cfg.M <= 0 || cfg.M > maxPersistedDegree {
+		return fmt.Errorf("fasthnsw: M %d out of persistence range", cfg.M)
+	}
+	if cfg.EfConstruction <= 0 || cfg.EfConstruction > maxPersistedDegree {
+		return fmt.Errorf("fasthnsw: EfConstruction %d out of persistence range", cfg.EfConstruction)
+	}
+	if cfg.K0 <= 0 || cfg.K0 > maxPersistedDegree {
+		return fmt.Errorf("fasthnsw: K0 %d out of persistence range", cfg.K0)
+	}
+	if cfg.CandidateK <= 0 || cfg.CandidateK > maxPersistedDegree {
+		return fmt.Errorf("fasthnsw: CandidateK %d out of persistence range", cfg.CandidateK)
+	}
+	if cfg.ConstructionL <= 0 || cfg.ConstructionL > maxPersistedDegree {
+		return fmt.Errorf("fasthnsw: ConstructionL %d out of persistence range", cfg.ConstructionL)
+	}
+	if cfg.Iterations <= 0 || cfg.Iterations > maxPersistedDegree {
+		return fmt.Errorf("fasthnsw: Iterations %d out of persistence range", cfg.Iterations)
+	}
+	if cfg.Workers <= 0 || cfg.Workers > maxPersistedDegree {
+		return fmt.Errorf("fasthnsw: Workers %d out of persistence range", cfg.Workers)
+	}
+	if cfg.CandidateControls <= 0 || cfg.CandidateControls > maxPersistedDegree {
+		return fmt.Errorf("fasthnsw: CandidateControls %d out of persistence range", cfg.CandidateControls)
+	}
+	return nil
+}
+
+const (
+	persistenceVersion = uint32(1)
+
+	maxPersistedCount        = 1<<31 - 1
+	maxPersistedDimension    = 1 << 20
+	maxPersistedVectorValues = 1 << 30
+	maxPersistedLayers       = 1024
+	maxPersistedDegree       = 1 << 20
+)
+
+var (
+	persistenceMagic = [...]byte{'F', 'H', 'N', 'S', 'W', 'I', 'D', 'X'}
+	persistenceOrder = binary.LittleEndian
+)
+
 func writeConfig(w io.Writer, cfg Config) error {
 	values := []uint32{
 		uint32(cfg.M),
@@ -367,140 +441,6 @@ func readRequiredInt(r io.Reader, name string, max int) (int, error) {
 		return 0, fmt.Errorf("fasthnsw: read %s: %w", name, err)
 	}
 	return persistedPositiveInt(value, name, max)
-}
-
-func validatePersistableIndex(idx *Index) error {
-	if !idx.graphReady {
-		return ErrIndexNotBuilt
-	}
-	if idx.count <= 0 {
-		return fmt.Errorf("fasthnsw: index has no vectors")
-	}
-	if idx.dim <= 0 {
-		return fmt.Errorf("fasthnsw: index dimension must be positive")
-	}
-	if idx.count > maxPersistedCount {
-		return fmt.Errorf("fasthnsw: vector count %d exceeds persistence limit %d", idx.count, maxPersistedCount)
-	}
-	if idx.dim > maxPersistedDimension {
-		return fmt.Errorf("fasthnsw: dimension %d exceeds persistence limit %d", idx.dim, maxPersistedDimension)
-	}
-	if _, err := checkedVectorValueCount(idx.count, idx.dim); err != nil {
-		return err
-	}
-	if len(idx.vectors) != idx.count*idx.dim {
-		return fmt.Errorf("fasthnsw: flat vector length %d does not match count*dim %d", len(idx.vectors), idx.count*idx.dim)
-	}
-	if len(idx.levels) != idx.count {
-		return fmt.Errorf("fasthnsw: level count %d does not match vector count %d", len(idx.levels), idx.count)
-	}
-	if idx.entryPoint < 0 || idx.entryPoint >= idx.count {
-		return fmt.Errorf("fasthnsw: entry point %d out of range", idx.entryPoint)
-	}
-	if idx.maxLayer < 0 || idx.maxLayer >= maxPersistedLayers {
-		return fmt.Errorf("fasthnsw: max layer %d out of persistence range", idx.maxLayer)
-	}
-	if len(idx.layers) != idx.maxLayer+1 {
-		return fmt.Errorf("fasthnsw: layer count %d does not match max layer %d", len(idx.layers), idx.maxLayer)
-	}
-	if err := validatePersistedConfigForWrite(idx.cfg); err != nil {
-		return err
-	}
-	return validateLayerAdjacency(idx.cfg, idx.levels, idx.layers, idx.count, idx.entryPoint, idx.maxLayer)
-}
-
-func validateLoadedIndex(idx *Index, maxSeenLevel int) error {
-	if idx.entryPoint < 0 || idx.entryPoint >= idx.count {
-		return fmt.Errorf("fasthnsw: entry point %d out of range", idx.entryPoint)
-	}
-	if idx.levels[idx.entryPoint] != idx.maxLayer {
-		return fmt.Errorf("fasthnsw: entry point level %d does not match max layer %d", idx.levels[idx.entryPoint], idx.maxLayer)
-	}
-	if maxSeenLevel != idx.maxLayer {
-		return fmt.Errorf("fasthnsw: max level in assignments %d does not match max layer %d", maxSeenLevel, idx.maxLayer)
-	}
-	return validateLayerAdjacency(idx.cfg, idx.levels, idx.layers, idx.count, idx.entryPoint, idx.maxLayer)
-}
-
-func validateLayerAdjacency(cfg Config, levels []int, layers [][][]int, count int, entryPoint int, maxLayer int) error {
-	if len(layers) != maxLayer+1 {
-		return fmt.Errorf("fasthnsw: layer count %d does not match max layer %d", len(layers), maxLayer)
-	}
-	for layer, adjacency := range layers {
-		if len(adjacency) != count {
-			return fmt.Errorf("fasthnsw: layer %d adjacency length %d does not match vector count %d", layer, len(adjacency), count)
-		}
-		maxDegree := layerMaxDegree(cfg, layer)
-		for sourceID, neighbors := range adjacency {
-			if levels[sourceID] < layer {
-				if len(neighbors) != 0 {
-					return fmt.Errorf("fasthnsw: layer %d node %d is below layer but has neighbors", layer, sourceID)
-				}
-				continue
-			}
-			if len(neighbors) > maxDegree {
-				return fmt.Errorf("fasthnsw: layer %d node %d has degree %d above bound %d", layer, sourceID, len(neighbors), maxDegree)
-			}
-			seen := make(map[int]bool, len(neighbors))
-			for _, neighborID := range neighbors {
-				if neighborID < 0 || neighborID >= count {
-					return fmt.Errorf("fasthnsw: layer %d node %d neighbor %d out of range", layer, sourceID, neighborID)
-				}
-				if neighborID == sourceID {
-					return fmt.Errorf("fasthnsw: layer %d node %d contains self-neighbor", layer, sourceID)
-				}
-				if levels[neighborID] < layer {
-					return fmt.Errorf("fasthnsw: layer %d node %d links to node %d below layer", layer, sourceID, neighborID)
-				}
-				if seen[neighborID] {
-					return fmt.Errorf("fasthnsw: layer %d node %d contains duplicate neighbor %d", layer, sourceID, neighborID)
-				}
-				seen[neighborID] = true
-			}
-		}
-	}
-	if levels[entryPoint] < maxLayer {
-		return fmt.Errorf("fasthnsw: entry point %d is below max layer %d", entryPoint, maxLayer)
-	}
-	return nil
-}
-
-func validatePersistedConfigForWrite(cfg Config) error {
-	if _, err := normalizeConfig(cfg); err != nil {
-		return fmt.Errorf("fasthnsw: invalid index config: %w", err)
-	}
-	if cfg.M <= 0 || cfg.M > maxPersistedDegree {
-		return fmt.Errorf("fasthnsw: M %d out of persistence range", cfg.M)
-	}
-	if cfg.EfConstruction <= 0 || cfg.EfConstruction > maxPersistedDegree {
-		return fmt.Errorf("fasthnsw: EfConstruction %d out of persistence range", cfg.EfConstruction)
-	}
-	if cfg.K0 <= 0 || cfg.K0 > maxPersistedDegree {
-		return fmt.Errorf("fasthnsw: K0 %d out of persistence range", cfg.K0)
-	}
-	if cfg.CandidateK <= 0 || cfg.CandidateK > maxPersistedDegree {
-		return fmt.Errorf("fasthnsw: CandidateK %d out of persistence range", cfg.CandidateK)
-	}
-	if cfg.ConstructionL <= 0 || cfg.ConstructionL > maxPersistedDegree {
-		return fmt.Errorf("fasthnsw: ConstructionL %d out of persistence range", cfg.ConstructionL)
-	}
-	if cfg.Iterations <= 0 || cfg.Iterations > maxPersistedDegree {
-		return fmt.Errorf("fasthnsw: Iterations %d out of persistence range", cfg.Iterations)
-	}
-	if cfg.Workers <= 0 || cfg.Workers > maxPersistedDegree {
-		return fmt.Errorf("fasthnsw: Workers %d out of persistence range", cfg.Workers)
-	}
-	if cfg.CandidateControls <= 0 || cfg.CandidateControls > maxPersistedDegree {
-		return fmt.Errorf("fasthnsw: CandidateControls %d out of persistence range", cfg.CandidateControls)
-	}
-	return nil
-}
-
-func layerMaxDegree(cfg Config, layer int) int {
-	if layer == 0 {
-		return 2 * cfg.M
-	}
-	return cfg.M
 }
 
 func checkedVectorValueCount(count int, dim int) (int, error) {

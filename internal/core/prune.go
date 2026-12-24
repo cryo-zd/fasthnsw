@@ -8,13 +8,30 @@ import (
 
 const maxAlphaDegrees = 180
 
+type pruneKind int
+
+const (
+	pruneKindRNG pruneKind = iota
+	pruneKindAlpha
+)
+
+// pruneMode selects the pruning rule used while assembling construction
+// graphs: RNG for final HNSW layers and alpha for intermediate refinement
+// graphs.
+type pruneMode struct {
+	kind         pruneKind
+	alphaDegrees float64
+}
+
+func rngPruneMode() pruneMode {
+	return pruneMode{kind: pruneKindRNG}
+}
+
+func alphaPruneMode(alphaDegrees float64) pruneMode {
+	return pruneMode{kind: pruneKindAlpha, alphaDegrees: alphaDegrees}
+}
+
 // rngPrune applies the RNG pruning rule used by NSG/HNSW construction.
-//
-// This is an internal hot-path helper. It assumes vector storage, metric,
-// sourceID, maxDegree, and prune mode were validated by the construction
-// boundary. Candidate ids are still checked because candidate pools are mutable
-// construction data.
-//
 // Candidates are processed from nearest to farthest. A candidate v is rejected
 // when an already accepted neighbor w dominates it: dist(u,w) < dist(u,v) and
 // dist(v,w) < dist(u,v). The first condition is usually implied by processing
@@ -24,10 +41,7 @@ func rngPrune(sourceID int, candidates []candidate, maxDegree int, vectors []flo
 	return pruneCandidates(sourceID, candidates, maxDegree, vectors, dim, metric, nil)
 }
 
-// alphaPrune applies the paper's alpha-pruning extension.
-//
-// This is an internal hot-path helper and assumes scalar/vector invariants were
-// validated by the construction boundary. Alpha-pruning starts from RNG
+// alphaPrune applies the paper's alpha-pruning extension. It starts from RNG
 // dominance and adds the geometric condition angle u-w-v > alpha, where the
 // angle is measured at the already accepted neighbor w. The implementation
 // compares cosines instead of calling acos: for alpha in [60, 180], angle >
@@ -74,9 +88,9 @@ func pruneCandidates(sourceID int, candidates []candidate, maxDegree int, vector
 	return pruned, nil
 }
 
-// normalizePruneCandidates trusts vector storage and sourceID but still
-// validates candidate ids because candidate pools are refined and merged
-// repeatedly during construction.
+// normalizePruneCandidates deduplicates candidate ids and recomputes their
+// distances from stored vectors, so stale distances from intermediate graph
+// merges cannot affect pruning.
 func normalizePruneCandidates(sourceID int, candidates []candidate, vectors []float32, dim int, metric Metric) ([]candidate, error) {
 	count := len(vectors) / dim
 	source := vectorAt(vectors, dim, sourceID)
@@ -132,4 +146,65 @@ func angleUWVGreaterThanAlpha(sourceID int, acceptedID int, candidateID int, vec
 
 	cosAngle := dotProduct / math.Sqrt(normUW*normVW)
 	return cosAngle < cosAlpha
+}
+
+// buildPrunedLayer converts per-node candidate lists into one adjacency layer
+// using local node ids.
+//
+// Each node's forward candidates are pruned, retained edges are added in the
+// reverse direction, and the merged lists are pruned again so reverse-edge
+// repair cannot violate the degree bound. Only node-local pruning is
+// parallelized; reverse-edge merging stays serial so append order does not
+// depend on worker scheduling.
+func buildPrunedLayer(candidates [][]candidate, maxDegree int, mode pruneMode, vectors []float32, dim int, metric Metric, workers int) ([][]int, error) {
+	count := len(vectors) / dim
+	adjacency := make([][]int, count)
+	if count == 0 {
+		return adjacency, nil
+	}
+
+	forward := make([][]candidate, count)
+	err := parallelForNodesErr(count, workers, func(_ int, sourceID int) error {
+		pruned, err := applyPruneMode(sourceID, candidates[sourceID], maxDegree, mode, vectors, dim, metric)
+		if err != nil {
+			return err
+		}
+		forward[sourceID] = pruned
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	merged := make([][]candidate, count)
+	for sourceID, pruned := range forward {
+		merged[sourceID] = append(merged[sourceID], pruned...)
+		for _, neighbor := range pruned {
+			merged[neighbor.id] = append(merged[neighbor.id], candidate{id: sourceID})
+		}
+	}
+
+	err = parallelForNodesErr(count, workers, func(_ int, sourceID int) error {
+		pruned, err := applyPruneMode(sourceID, merged[sourceID], maxDegree, mode, vectors, dim, metric)
+		if err != nil {
+			return err
+		}
+		adjacency[sourceID] = candidateIDs(pruned)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return adjacency, nil
+}
+
+func applyPruneMode(sourceID int, candidates []candidate, maxDegree int, mode pruneMode, vectors []float32, dim int, metric Metric) ([]candidate, error) {
+	switch mode.kind {
+	case pruneKindRNG:
+		return rngPrune(sourceID, candidates, maxDegree, vectors, dim, metric)
+	case pruneKindAlpha:
+		return alphaPrune(sourceID, candidates, maxDegree, mode.alphaDegrees, vectors, dim, metric)
+	default:
+		return nil, fmt.Errorf("fasthnsw: unsupported prune mode %d", mode.kind)
+	}
 }

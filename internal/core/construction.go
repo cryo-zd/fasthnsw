@@ -4,36 +4,13 @@ import (
 	"math"
 	"math/rand"
 	"slices"
-
-	"github.com/cryo-zd/fasthnsw/internal/eval"
+	"sync"
 )
 
-const minApproxKNNGIterations = 4
-
-type candidateQualityConfig struct {
-	TargetRecall float64
-	Controls     int
-	ControlIDs   []int
-	Seed         int64
-	K            int
-	Workers      int
-}
-
-type candidateRefinementStats struct {
-	InitialRecall float64
-	FinalRecall   float64
-	Iterations    int
-}
-
-type constructionLayout struct {
-	labels      []int
-	layerCounts []int
-}
-
 // buildSearchableGraph constructs all HNSW layers for the vectors already
-// owned by idx. It follows the FastHNSW construction shape: assign every
-// node's maximum layer first, globally relabel construction data by descending
-// layer, then build layer i over the complete prefix D_i = {u | level(u) >= i}.
+// owned by idx. Following FastHNSW, every node's maximum layer is assigned
+// first, construction data is relabeled by descending layer, and layer i is
+// built over the complete prefix D_i = {u | level(u) >= i}.
 func (idx *Index) buildSearchableGraph() error {
 	levels := assignLevels(idx.count, idx.cfg.M, idx.cfg.Seed)
 	maxLayer := maxAssignedLayer(levels)
@@ -45,15 +22,18 @@ func (idx *Index) buildSearchableGraph() error {
 	for layer := maxLayer; layer >= 0; layer-- {
 		labels := layout.labels[:layout.layerCounts[layer]]
 		layerVectors := constructionVectors[:len(labels)*idx.dim]
-		maxDegree := idx.cfg.M
-		if layer == 0 {
-			maxDegree = baseLayerMaxDegree(idx.cfg)
-		}
-		adjacency, err := buildHNSWLayer(layer, labels, idx.count, layerVectors, idx.dim, idx.cfg, maxDegree)
+		localAdjacency, err := buildHNSWLayer(
+			layer,
+			labels,
+			layerVectors,
+			idx.dim,
+			idx.cfg,
+			layerMaxDegree(idx.cfg, layer),
+		)
 		if err != nil {
 			return err
 		}
-		layers[layer] = adjacency
+		layers[layer] = mapLayerAdjacencyToGlobal(localAdjacency, labels, idx.count)
 	}
 
 	idx.levels = levels
@@ -64,12 +44,17 @@ func (idx *Index) buildSearchableGraph() error {
 	return nil
 }
 
-// buildConstructionLayout builds the clean-room equivalent of Algorithm 7's
-// relabeling layout. labels maps construction-local ids to original node ids,
-// and layerCounts[i] is the prefix length for D_i = {u | level(u) >= i}. The
-// official artifact's graph_utils.h getMapping uses the same descending-level
-// label order and cumulative per-layer counts; the public Go index still
-// exposes and persists original ids.
+// constructionLayout is the Algorithm 7 relabeling layout: labels maps
+// construction-local ids to original node ids, and layerCounts[i] is the
+// prefix length for D_i = {u | level(u) >= i}.
+type constructionLayout struct {
+	labels      []int
+	layerCounts []int
+}
+
+// buildConstructionLayout groups nodes by descending level so every layer is a
+// contiguous prefix of the construction buffers. This mirrors the relabeling
+// order of Algorithm 7 without changing the index's external node ids.
 func buildConstructionLayout(levels []int, maxLayer int) constructionLayout {
 	labels := make([]int, 0, len(levels))
 	layerCounts := make([]int, maxLayer+1)
@@ -88,10 +73,8 @@ func buildConstructionLayout(levels []int, maxLayer int) constructionLayout {
 	}
 }
 
-// copyLayoutVectors creates the construction-local vector buffer described by
-// constructionLayout.labels. Keeping this buffer separate lets every FastHNSW
-// layer use a contiguous prefix, as in Algorithm 7, without changing the
-// library's external node ids or the stored vector order.
+// copyLayoutVectors creates the construction-local vector buffer matching
+// layout.labels, so each layer can use a contiguous prefix as in Algorithm 7.
 func copyLayoutVectors(labels []int, vectors []float32, dim int) []float32 {
 	out := make([]float32, len(labels)*dim)
 	for localID, globalID := range labels {
@@ -100,9 +83,40 @@ func copyLayoutVectors(labels []int, vectors []float32, dim int) []float32 {
 	return out
 }
 
-// assignLevels samples each node's maximum HNSW layer using the standard
-// exponential distribution. The configured seed is the only source of
-// randomness, which keeps builds reproducible.
+// selectEntryPointFromLayout picks a deterministic seeded-random node from the
+// exact top-layer segment of a construction layout.
+func selectEntryPointFromLayout(layout constructionLayout, layer int, seed int64) int {
+	count := layout.layerCounts[layer]
+	higherCount := 0
+	if layer+1 < len(layout.layerCounts) {
+		higherCount = layout.layerCounts[layer+1]
+	}
+	top := layout.labels[higherCount:count]
+	if len(top) == 0 {
+		return -1
+	}
+	rng := rand.New(rand.NewSource(mixSeed(seed, int64(layer), int64(len(top)))))
+	return top[rng.Intn(len(top))]
+}
+
+// mapLayerAdjacencyToGlobal expands one layer's local-id adjacency table to the
+// index-wide shape adjacency[globalNodeID] -> global neighbor ids. Nodes that
+// are not present in the layer keep a nil adjacency slice.
+func mapLayerAdjacencyToGlobal(localAdjacency [][]int, labels []int, totalCount int) [][]int {
+	globalAdjacency := make([][]int, totalCount)
+	for localID, neighbors := range localAdjacency {
+		globalID := labels[localID]
+		globalNeighbors := make([]int, len(neighbors))
+		for i, localNeighborID := range neighbors {
+			globalNeighbors[i] = labels[localNeighborID]
+		}
+		globalAdjacency[globalID] = globalNeighbors
+	}
+	return globalAdjacency
+}
+
+// assignLevels samples each node's maximum HNSW layer from the standard
+// exponential distribution using one seeded PRNG stream.
 func assignLevels(count int, maxDegree int, seed int64) []int {
 	levels := make([]int, count)
 	if count == 0 {
@@ -118,8 +132,8 @@ func assignLevels(count int, maxDegree int, seed int64) []int {
 
 func sampleLevel(rng *rand.Rand, maxDegree int) int {
 	if maxDegree <= 1 {
-		// M=1 is a valid but sparse configuration. The logarithmic sampler is
-		// undefined there, so construction falls back to a single-layer graph.
+		// The logarithmic sampler is undefined for M <= 1, so such sparse
+		// configurations fall back to a single-layer graph.
 		return 0
 	}
 	u := rng.Float64()
@@ -140,64 +154,81 @@ func maxAssignedLayer(levels []int) int {
 	return maxLayer
 }
 
-// selectEntryPointFromLayout picks a deterministic seeded-random node from the
-// exact top-layer segment in a construction layout.
-func selectEntryPointFromLayout(layout constructionLayout, layer int, seed int64) int {
-	count := layout.layerCounts[layer]
-	higherCount := 0
-	if layer+1 < len(layout.layerCounts) {
-		higherCount = layout.layerCounts[layer+1]
-	}
-	top := layout.labels[higherCount:count]
-	if len(top) == 0 {
-		return -1
-	}
-	rng := rand.New(rand.NewSource(mixSeed(seed, int64(layer), int64(len(top)))))
-	return top[rng.Intn(len(top))]
+// levelSampler advances the level PRNG stream captured by assignLevels.
+// AddVector reconstructs it after Load from cfg.Seed and count instead of
+// persisting PRNG state.
+type levelSampler struct {
+	rng   *rand.Rand
+	count int
 }
 
-// buildHNSWLayer returns one global adjacency table for a layer label set.
-// Small layers are made complete because their degree is already within the
-// layer's HNSW bound: M for upper layers and 2*M for layer 0. Larger layers use
-// IterNSG and final RNG pruning. labels are original node ids ordered by
-// construction-local id; vectors is the matching compact vector prefix.
-func buildHNSWLayer(layer int, labels []int, totalCount int, vectors []float32, dim int, cfg Config, maxDegree int) ([][]int, error) {
-	if len(labels)-1 <= maxDegree {
-		return buildCompleteLayer(labels, totalCount, vectors, dim, cfg.Metric), nil
+func newLevelSampler(seed int64) *levelSampler {
+	return &levelSampler{rng: rand.New(rand.NewSource(seed))}
+}
+
+func (s *levelSampler) advance(count int, maxDegree int) {
+	for s.count < count {
+		s.next(maxDegree)
 	}
-	return buildIterNSGLayer(layer, labels, totalCount, vectors, dim, cfg, maxDegree)
+}
+
+func (s *levelSampler) next(maxDegree int) int {
+	s.count++
+	return sampleLevel(s.rng, maxDegree)
+}
+
+const minApproxKNNGIterations = 4
+
+// layerMaxDegree returns the HNSW degree bound for a layer: 2*M at the base
+// layer and M above it.
+func layerMaxDegree(cfg Config, layer int) int {
+	if layer == 0 {
+		return 2 * cfg.M
+	}
+	return cfg.M
+}
+
+// buildHNSWLayer builds one layer over labels and matching compact vectors.
+// Layer-local ids are used throughout the construction pipeline; the caller
+// maps the returned adjacency table back to global node ids. Tiny layers are
+// made complete because their degree already fits the layer bound.
+func buildHNSWLayer(layer int, labels []int, vectors []float32, dim int, cfg Config, maxDegree int) ([][]int, error) {
+	if len(labels)-1 <= maxDegree {
+		return buildCompleteLayer(labels, vectors, dim, cfg.Metric), nil
+	}
+	return buildIterNSGLayer(layer, labels, vectors, dim, cfg, maxDegree)
 }
 
 // buildCompleteLayer connects every node in a tiny layer to every other layer
-// node. Neighbor order still follows distance then id so search behavior stays
-// deterministic even before pruning is needed.
-func buildCompleteLayer(labels []int, totalCount int, vectors []float32, dim int, metric Metric) [][]int {
-	adjacency := make([][]int, totalCount)
-	for sourceLocalID, sourceID := range labels {
+// node. Neighbor order follows distance then global node id so the result is
+// deterministic and independent of construction-local relabeling.
+func buildCompleteLayer(labels []int, vectors []float32, dim int, metric Metric) [][]int {
+	adjacency := make([][]int, len(labels))
+	for sourceLocalID := range labels {
 		source := vectorAt(vectors, dim, sourceLocalID)
 		neighbors := make([]candidate, 0, len(labels)-1)
-		for neighborLocalID, neighborID := range labels {
-			if neighborID == sourceID {
+		for neighborLocalID := range labels {
+			if neighborLocalID == sourceLocalID {
 				continue
 			}
 			neighbors = append(neighbors, candidate{
-				id:       neighborID,
+				id:       neighborLocalID,
 				distance: distance(metric, source, vectorAt(vectors, dim, neighborLocalID)),
 			})
 		}
 		slices.SortFunc(neighbors, func(a, b candidate) int {
-			return compareDistanceID(a.distance, a.id, b.distance, b.id)
+			return compareDistanceID(a.distance, labels[a.id], b.distance, labels[b.id])
 		})
-		adjacency[sourceID] = candidateIDs(neighbors)
+		adjacency[sourceLocalID] = candidateIDs(neighbors)
 	}
 	return adjacency
 }
 
-// buildIterNSGLayer builds one non-trivial HNSW layer. Candidate ids are local
-// while IterNSG runs, then the final RNG-pruned adjacency is mapped back to the
-// index's global node ids. labels are the Algorithm 7 construction labels for
-// this layer prefix, and vectors is the compact vector prefix in that order.
-func buildIterNSGLayer(layer int, labels []int, totalCount int, vectors []float32, dim int, cfg Config, maxDegree int) ([][]int, error) {
+// buildIterNSGLayer builds one non-trivial layer using the IterNSG pipeline:
+// approximate KNNG initialization, k-CNA candidate acquisition, candidate
+// refinement against an alpha-pruned intermediate graph until the quality
+// target is met, then final RNG pruning for the HNSW layer.
+func buildIterNSGLayer(layer int, labels []int, vectors []float32, dim int, cfg Config, maxDegree int) ([][]int, error) {
 	initialK := min(cfg.K0, len(labels)-1)
 	candidateK := min(cfg.CandidateK, len(labels)-1)
 
@@ -233,25 +264,16 @@ func buildIterNSGLayer(layer int, labels []int, totalCount int, vectors []float3
 		return nil, err
 	}
 
-	localAdjacency, err := buildFinalHNSWLayer(candidates, maxDegree, vectors, dim, cfg.Metric, cfg.Workers)
-	if err != nil {
-		return nil, err
-	}
-	return mapLayerAdjacencyToGlobal(localAdjacency, labels, totalCount), nil
+	return buildFinalHNSWLayer(candidates, maxDegree, vectors, dim, cfg.Metric, cfg.Workers)
 }
 
 func buildFinalHNSWLayer(candidates [][]candidate, maxDegree int, vectors []float32, dim int, metric Metric, workers int) ([][]int, error) {
 	return buildPrunedLayer(candidates, maxDegree, rngPruneMode(), vectors, dim, metric, workers)
 }
 
-// fastHNSWOptKCNAConfig maps the public construction config to one FastHNSW
-// candidate-refresh round.
-//
-// Section 5.3 states that each HNSW layer is an RNG index because it prunes
-// k-CNA results without DFS connectivity enhancement. In the official
-// artifact, KGraphImpl::build calls buildPG for each construction round, and
-// buildPG skips tree_grow when pg_type is HNSW or NSW. This implementation
-// follows that behavior without copying artifact source code.
+// fastHNSWOptKCNAConfig maps the public construction config to one candidate
+// refresh round. HNSW layers are RNG indexes: intermediate graphs are pruned
+// without NSG-style DFS connectivity repair (paper Section 5.3).
 func fastHNSWOptKCNAConfig(cfg Config, candidateK int, searchEf int, maxDegree int) optKCNAConfig {
 	return optKCNAConfig{
 		CandidateK:   candidateK,
@@ -262,13 +284,8 @@ func fastHNSWOptKCNAConfig(cfg Config, candidateK int, searchEf int, maxDegree i
 	}
 }
 
-func baseLayerMaxDegree(cfg Config) int {
-	return 2 * cfg.M
-}
-
-// approxKNNGIterations keeps the KNNG initializer independent from IterNSG's
-// refinement loop count while still deriving a deterministic effort level from
-// the public config.
+// approxKNNGIterations derives the initializer effort from Iterations while
+// keeping it independent of the IterNSG refinement loop count.
 func approxKNNGIterations(cfg Config) int {
 	rounds := cfg.Iterations * 2
 	if rounds < minApproxKNNGIterations {
@@ -277,128 +294,101 @@ func approxKNNGIterations(cfg Config) int {
 	return rounds
 }
 
-func candidatesToAdjacency(candidates [][]candidate) [][]int {
-	adjacency := make([][]int, len(candidates))
-	for sourceID, sourceCandidates := range candidates {
-		adjacency[sourceID] = candidateIDs(sourceCandidates)
+// effectiveWorkerCount clamps a requested worker count to the available
+// node-local work. Hot-path helpers treat non-positive values as sequential;
+// normalizeConfig is the boundary that expands zero to the package default.
+func effectiveWorkerCount(workers int, count int) int {
+	if workers <= 1 || count <= 1 {
+		return 1
 	}
-	return adjacency
+	return min(workers, count)
 }
 
-// acquireCandidatesByGraphSearch implements the Algorithm 6 transition from an
-// initial KNNG to k-CNA candidate sets: each node searches the current graph
-// using its own vector as the query, then keeps the nearest k non-self results.
-func acquireCandidatesByGraphSearch(adjacency [][]int, vectors []float32, dim int, metric Metric, candidateK int, searchEf int, workers int) [][]candidate {
-	out := make([][]candidate, len(adjacency))
-	workerCount := effectiveWorkerCount(workers, len(adjacency))
-	scratches := makeGraphSearchScratches(workerCount, len(adjacency), searchEf)
-	_ = parallelForNodes(len(adjacency), workers, func(workerID int, sourceID int) error {
-		results := graphSearchLayer(adjacency, vectors, dim, metric, sourceID, vectorAt(vectors, dim, sourceID), searchEf, &scratches[workerID])
-		out[sourceID] = candidatesFromResults(sourceID, results, candidateK)
-		return nil
-	})
-	return out
-}
-
-// refineCandidatesUntilRecall follows Algorithm 6's stopping rule. Candidate
-// quality is estimated before each OptKCNA round and after each refresh; the
-// public Iterations config is only a maximum round cap, matching the official
-// artifact's recall-threshold plus loop-cap structure.
-func refineCandidatesUntilRecall(candidates [][]candidate, refreshCfg optKCNAConfig, qualityCfg candidateQualityConfig, vectors []float32, dim int, metric Metric, maxIterations int) ([][]candidate, candidateRefinementStats, error) {
-	recall, err := estimateCandidateRecall(candidates, qualityCfg, vectors, dim, metric)
-	if err != nil {
-		return nil, candidateRefinementStats{}, err
-	}
-	stats := candidateRefinementStats{InitialRecall: recall, FinalRecall: recall}
-	for stats.Iterations < maxIterations && stats.FinalRecall < qualityCfg.TargetRecall {
-		candidates, err = optKCNA(candidates, refreshCfg, vectors, dim, metric)
-		if err != nil {
-			return nil, candidateRefinementStats{}, err
+// parallelForNodes runs fn over node ids [0, count) using deterministic
+// contiguous partitions. Worker i receives [i*count/workerCount,
+// (i+1)*count/workerCount), so every node id is visited exactly once and the
+// partition boundaries do not depend on scheduling. Callers must ensure fn
+// writes only node-local output or worker-local scratch.
+func parallelForNodes(count int, workers int, fn func(workerID int, nodeID int)) {
+	workerCount := effectiveWorkerCount(workers, count)
+	if workerCount == 1 {
+		for nodeID := range count {
+			fn(0, nodeID)
 		}
-		stats.Iterations++
-		stats.FinalRecall, err = estimateCandidateRecall(candidates, qualityCfg, vectors, dim, metric)
-		if err != nil {
-			return nil, candidateRefinementStats{}, err
+		return
+	}
+
+	var wg sync.WaitGroup
+	for workerID := range workerCount {
+		start := workerID * count / workerCount
+		end := (workerID + 1) * count / workerCount
+		wg.Go(func() {
+			for nodeID := start; nodeID < end; nodeID++ {
+				fn(workerID, nodeID)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// parallelForNodesErr is the fallible variant of parallelForNodes. Errors are
+// collected per node and returned in node-id order after all workers finish so
+// callers observe the same error regardless of worker scheduling.
+func parallelForNodesErr(count int, workers int, fn func(workerID int, nodeID int) error) error {
+	workerCount := effectiveWorkerCount(workers, count)
+	if workerCount == 1 {
+		for nodeID := range count {
+			if err := fn(0, nodeID); err != nil {
+				return err
+			}
 		}
-	}
-	return candidates, stats, nil
-}
-
-// estimateCandidateRecall is the paper's r-hat estimator for k-CNA quality. It
-// compares candidate lists on a deterministic control subset against exact
-// neighbors for those controls, avoiding an all-node exact evaluation during
-// normal construction.
-func estimateCandidateRecall(candidates [][]candidate, cfg candidateQualityConfig, vectors []float32, dim int, metric Metric) (float64, error) {
-	if cfg.K <= 0 {
-		return 0, nil
-	}
-	count := len(vectors) / dim
-	if count == 0 {
-		return 1, nil
-	}
-	controls := cfg.ControlIDs
-	if controls == nil {
-		controls = selectCandidateControls(count, cfg.Controls, cfg.Seed)
-	}
-	controlHits := make([]int, len(controls))
-	controlTotals := make([]int, len(controls))
-	_ = parallelForNodes(len(controls), cfg.Workers, func(_ int, controlIndex int) error {
-		sourceID := controls[controlIndex]
-		exact := exactCandidatesForNode(vectors, dim, metric, sourceID, minInt(cfg.K, count-1))
-		sourceHits, sourceTotal := eval.CountHitsAtK(candidateIDs(candidates[sourceID]), candidateIDs(exact), cfg.K)
-		controlHits[controlIndex] = sourceHits
-		controlTotals[controlIndex] = sourceTotal
-		return nil
-	})
-
-	var hits int
-	var total int
-	for i := range controls {
-		hits += controlHits[i]
-		total += controlTotals[i]
-	}
-	if total == 0 {
-		return 1, nil
-	}
-	return float64(hits) / float64(total), nil
-}
-
-func selectCandidateControls(count int, maxControls int, seed int64) []int {
-	if count <= 0 || maxControls == 0 {
 		return nil
 	}
-	if maxControls >= count {
-		controls := make([]int, count)
-		for i := range controls {
-			controls[i] = i
-		}
-		return controls
+
+	errs := make([]error, count)
+	var wg sync.WaitGroup
+	for workerID := range workerCount {
+		start := workerID * count / workerCount
+		end := (workerID + 1) * count / workerCount
+		wg.Go(func() {
+			for nodeID := start; nodeID < end; nodeID++ {
+				if err := fn(workerID, nodeID); err != nil {
+					errs[nodeID] = err
+				}
+			}
+		})
 	}
-	rng := rand.New(rand.NewSource(seed))
-	perm := rng.Perm(count)
-	controls := append([]int(nil), perm[:maxControls]...)
-	slices.Sort(controls)
-	return controls
+	wg.Wait()
+
+	for nodeID := range count {
+		if errs[nodeID] != nil {
+			return errs[nodeID]
+		}
+	}
+	return nil
 }
 
-func minInt(a int, b int) int {
-	if a < b {
-		return a
+// mixSeed derives deterministic independent random streams from one user seed.
+func mixSeed(seed int64, values ...int64) int64 {
+	x := uint64(seed) + 0x9e3779b97f4a7c15
+	for _, value := range values {
+		x ^= uint64(value) + 0x9e3779b97f4a7c15 + (x << 6) + (x >> 2)
 	}
-	return b
+	x ^= x >> 30
+	x *= 0xbf58476d1ce4e5b9
+	x ^= x >> 27
+	x *= 0x94d049bb133111eb
+	x ^= x >> 31
+	return int64(x)
 }
 
-// mapLayerAdjacencyToGlobal expands local IterNSG adjacency back to the full
-// index shape expected by Search: adjacency[globalNodeID] -> global neighbors.
-func mapLayerAdjacencyToGlobal(localAdjacency [][]int, labels []int, totalCount int) [][]int {
-	globalAdjacency := make([][]int, totalCount)
-	for localID, neighbors := range localAdjacency {
-		globalID := labels[localID]
-		globalNeighbors := make([]int, len(neighbors))
-		for i, localNeighborID := range neighbors {
-			globalNeighbors[i] = labels[localNeighborID]
-		}
-		globalAdjacency[globalID] = globalNeighbors
-	}
-	return globalAdjacency
+// splitmix64 derives pseudo-random ids without allocating a per-node
+// math/rand source during KNNG initialization.
+func splitmix64(x uint64) uint64 {
+	x += 0x9e3779b97f4a7c15
+	x ^= x >> 30
+	x *= 0xbf58476d1ce4e5b9
+	x ^= x >> 27
+	x *= 0x94d049bb133111eb
+	return x ^ (x >> 31)
 }

@@ -5,25 +5,126 @@ import (
 	"slices"
 )
 
+// AddVector appends one vector to the index and inserts it with the standard
+// HNSW insertion algorithm.
+//
+// Batch Build remains the FastHNSW construction path. AddVector is intended for
+// incremental updates after Build, or for building a small index one vector at a
+// time. It returns the assigned internal id, which is the previous vector
+// count. Index mutation is not internally synchronized; callers must not run
+// AddVector concurrently with Search, Save, or Build.
+func (idx *Index) AddVector(vector []float32) (int, error) {
+	if idx == nil {
+		return -1, fmt.Errorf("fasthnsw: nil index")
+	}
+	if err := idx.validateAddVectorInput(vector); err != nil {
+		return -1, err
+	}
+	if idx.count > 0 {
+		if err := idx.validateGraphForMutation(); err != nil {
+			return -1, err
+		}
+	}
+
+	oldCount := idx.count
+	dim := idx.dim
+	if dim == 0 {
+		dim = idx.cfg.Dim
+	}
+	if dim == 0 {
+		dim = len(vector)
+	}
+
+	stored, err := prepareStoredVector(vector, dim, idx.cfg.Metric)
+	if err != nil {
+		return -1, err
+	}
+	level := idx.nextIncrementalLevel()
+
+	if oldCount == 0 {
+		idx.vectors = append(idx.vectors[:0], stored...)
+		idx.dim = dim
+		idx.count = 1
+		idx.cfg.Dim = dim
+		idx.levels = []int{level}
+		idx.layers = make([][][]int, level+1)
+		for layer := range idx.layers {
+			idx.layers[layer] = make([][]int, 1)
+		}
+		idx.entryPoint = 0
+		idx.maxLayer = level
+		idx.graphReady = true
+		return 0, nil
+	}
+
+	idx.vectors = append(idx.vectors, stored...)
+	idx.count = oldCount + 1
+	idx.levels = append(idx.levels, level)
+	idx.expandLayersForNewNode(level)
+	if err := idx.insertStandardHNSWNode(oldCount, level, effectiveStandardEfConstruction(idx.cfg), &graphSearchScratch{}); err != nil {
+		idx.graphReady = false
+		idx.levelSampler = nil
+		return -1, err
+	}
+	idx.graphReady = true
+	return oldCount, nil
+}
+
+func (idx *Index) validateAddVectorInput(vector []float32) error {
+	dim := idx.dim
+	if dim == 0 {
+		dim = idx.cfg.Dim
+	}
+	return validateVector(vector, dim, "vector")
+}
+
+func prepareStoredVector(vector []float32, dim int, metric Metric) ([]float32, error) {
+	stored := make([]float32, dim)
+	switch metric {
+	case MetricL2:
+		copy(stored, vector)
+		return stored, nil
+	case MetricCosine:
+		if err := normalizeInto(stored, vector); err != nil {
+			return nil, fmt.Errorf("fasthnsw: vector: %w", err)
+		}
+		return stored, nil
+	default:
+		return nil, fmt.Errorf("fasthnsw: unsupported metric %d", metric)
+	}
+}
+
+func (idx *Index) nextIncrementalLevel() int {
+	if idx.levelSampler == nil || idx.levelSampler.count != idx.count {
+		idx.levelSampler = newLevelSampler(idx.cfg.Seed)
+		idx.levelSampler.advance(idx.count, idx.cfg.M)
+	}
+	return idx.levelSampler.next(idx.cfg.M)
+}
+
+func (idx *Index) expandLayersForNewNode(level int) {
+	newCount := idx.count
+	for layer := range idx.layers {
+		idx.layers[layer] = append(idx.layers[layer], nil)
+	}
+	for layer := len(idx.layers); layer <= level; layer++ {
+		idx.layers = append(idx.layers, make([][]int, newCount))
+	}
+}
+
 // BuildStandardHNSWForBenchmark builds a standard incremental HNSW index for
-// internal algorithm comparisons. It is intentionally not exposed by the public
-// facade package; public users should continue to call Index.Build, which uses
-// the FastHNSW construction path.
+// internal algorithm comparisons. It lives in core because it reuses the
+// unexported graph-search and scratch machinery; it is not exposed by the
+// public facade package, where Index.Build remains the FastHNSW path.
 func BuildStandardHNSWForBenchmark(cfg Config, vectors [][]float32) (*Index, error) {
 	cfg = standardHNSWComparableConfig(cfg)
 	idx, err := New(cfg)
 	if err != nil {
 		return nil, err
 	}
-	flat, dim, err := FlattenVectors(vectors, idx.cfg.Dim, idx.cfg.Metric)
-	if err != nil {
+	if err := idx.loadVectors(vectors); err != nil {
 		return nil, err
 	}
-	idx.vectors = flat
-	idx.dim = dim
-	idx.count = len(vectors)
-	idx.cfg.Dim = dim
-	idx.resetSearchableGraph()
 	if err := idx.buildStandardHNSWGraph(); err != nil {
 		idx.resetSearchableGraph()
 		return nil, err
@@ -112,11 +213,11 @@ func (idx *Index) insertStandardHNSWNode(nodeID int, nodeLevel int, efConstructi
 	minLayer := min(nodeLevel, oldMaxLayer)
 	for layer := minLayer; layer >= 0; layer-- {
 		candidates := graphSearchLayerFromEntries(idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, currentEntries, query, efConstruction, scratch)
-		selected, err := selectStandardHNSWNeighbors(nodeID, candidates, standardLayerMaxDegree(idx.cfg, layer), idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, false, false)
+		selected, err := selectStandardHNSWNeighbors(nodeID, candidates, layerMaxDegree(idx.cfg, layer), idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, false, false)
 		if err != nil {
 			return err
 		}
-		if err := connectStandardHNSWNeighbors(idx.layers[layer], nodeID, selected, standardLayerMaxDegree(idx.cfg, layer), idx.vectors, idx.dim, idx.cfg.Metric); err != nil {
+		if err := connectStandardHNSWNeighbors(idx.layers[layer], nodeID, selected, layerMaxDegree(idx.cfg, layer), idx.vectors, idx.dim, idx.cfg.Metric); err != nil {
 			return err
 		}
 		if len(candidates) > 0 {
@@ -129,13 +230,6 @@ func (idx *Index) insertStandardHNSWNode(nodeID int, nodeLevel int, efConstructi
 		idx.maxLayer = nodeLevel
 	}
 	return nil
-}
-
-func standardLayerMaxDegree(cfg Config, layer int) int {
-	if layer == 0 {
-		return baseLayerMaxDegree(cfg)
-	}
-	return cfg.M
 }
 
 func connectStandardHNSWNeighbors(adjacency [][]int, sourceID int, neighbors []int, maxDegree int, vectors []float32, dim int, metric Metric) error {
