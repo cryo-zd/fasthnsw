@@ -96,12 +96,6 @@ func heapDown[T any, H heapSlice[T]](h H, parent int) {
 	}
 }
 
-func heapInit[T any, H heapSlice[T]](h H) {
-	for i := h.Len()/2 - 1; i >= 0; i-- {
-		heapDown[T, H](h, i)
-	}
-}
-
 func heapPush[T any, H heapSlice[T]](h *H, value T) {
 	*h = append(*h, value)
 	heapUp[T, H](*h, (*h).Len()-1)
@@ -133,7 +127,6 @@ type resultMinHeap []Result
 func (h resultMinHeap) Len() int            { return len(h) }
 func (h resultMinHeap) less(i, j int) bool  { return betterResult(h[i], h[j]) }
 func (h resultMinHeap) swap(i, j int)       { h[i], h[j] = h[j], h[i] }
-func (h *resultMinHeap) init()              { heapInit[Result, resultMinHeap](*h) }
 func (h *resultMinHeap) push(result Result) { heapPush[Result, resultMinHeap](h, result) }
 func (h *resultMinHeap) pop() Result        { return heapPop[Result, resultMinHeap](h) }
 
@@ -144,7 +137,6 @@ type resultMaxHeap []Result
 func (h resultMaxHeap) Len() int            { return len(h) }
 func (h resultMaxHeap) less(i, j int) bool  { return worseResult(h[i], h[j]) }
 func (h resultMaxHeap) swap(i, j int)       { h[i], h[j] = h[j], h[i] }
-func (h *resultMaxHeap) init()              { heapInit[Result, resultMaxHeap](*h) }
 func (h *resultMaxHeap) push(result Result) { heapPush[Result, resultMaxHeap](h, result) }
 
 func (h resultMaxHeap) replaceWorst(result Result) {
@@ -170,7 +162,6 @@ type candidateMaxHeap []candidate
 func (h candidateMaxHeap) Len() int           { return len(h) }
 func (h candidateMaxHeap) less(i, j int) bool { return worseCandidate(h[i], h[j]) }
 func (h candidateMaxHeap) swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *candidateMaxHeap) init()             { heapInit[candidate, candidateMaxHeap](*h) }
 func (h *candidateMaxHeap) push(next candidate) {
 	heapPush[candidate, candidateMaxHeap](h, next)
 }
