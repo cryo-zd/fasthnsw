@@ -6,24 +6,18 @@ import (
 )
 
 // BuildStandardHNSWForBenchmark builds a standard incremental HNSW index for
-// internal algorithm comparisons. It is intentionally not exposed by the public
-// facade package; public users should continue to call Index.Build, which uses
-// the FastHNSW construction path.
+// internal algorithm comparisons. It lives in core because it reuses the
+// unexported graph-search and scratch machinery; it is not exposed by the
+// public facade package, where Index.Build remains the FastHNSW path.
 func BuildStandardHNSWForBenchmark(cfg Config, vectors [][]float32) (*Index, error) {
 	cfg = standardHNSWComparableConfig(cfg)
 	idx, err := New(cfg)
 	if err != nil {
 		return nil, err
 	}
-	flat, dim, err := FlattenVectors(vectors, idx.cfg.Dim, idx.cfg.Metric)
-	if err != nil {
+	if err := idx.loadVectors(vectors); err != nil {
 		return nil, err
 	}
-	idx.vectors = flat
-	idx.dim = dim
-	idx.count = len(vectors)
-	idx.cfg.Dim = dim
-	idx.resetSearchableGraph()
 	if err := idx.buildStandardHNSWGraph(); err != nil {
 		idx.resetSearchableGraph()
 		return nil, err
@@ -112,11 +106,11 @@ func (idx *Index) insertStandardHNSWNode(nodeID int, nodeLevel int, efConstructi
 	minLayer := min(nodeLevel, oldMaxLayer)
 	for layer := minLayer; layer >= 0; layer-- {
 		candidates := graphSearchLayerFromEntries(idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, currentEntries, query, efConstruction, scratch)
-		selected, err := selectStandardHNSWNeighbors(nodeID, candidates, standardLayerMaxDegree(idx.cfg, layer), idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, false, false)
+		selected, err := selectStandardHNSWNeighbors(nodeID, candidates, layerMaxDegree(idx.cfg, layer), idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, false, false)
 		if err != nil {
 			return err
 		}
-		if err := connectStandardHNSWNeighbors(idx.layers[layer], nodeID, selected, standardLayerMaxDegree(idx.cfg, layer), idx.vectors, idx.dim, idx.cfg.Metric); err != nil {
+		if err := connectStandardHNSWNeighbors(idx.layers[layer], nodeID, selected, layerMaxDegree(idx.cfg, layer), idx.vectors, idx.dim, idx.cfg.Metric); err != nil {
 			return err
 		}
 		if len(candidates) > 0 {
@@ -129,13 +123,6 @@ func (idx *Index) insertStandardHNSWNode(nodeID int, nodeLevel int, efConstructi
 		idx.maxLayer = nodeLevel
 	}
 	return nil
-}
-
-func standardLayerMaxDegree(cfg Config, layer int) int {
-	if layer == 0 {
-		return baseLayerMaxDegree(cfg)
-	}
-	return cfg.M
 }
 
 func connectStandardHNSWNeighbors(adjacency [][]int, sourceID int, neighbors []int, maxDegree int, vectors []float32, dim int, metric Metric) error {

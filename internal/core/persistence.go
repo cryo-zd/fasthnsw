@@ -422,49 +422,6 @@ func validateLoadedIndex(idx *Index, maxSeenLevel int) error {
 	return validateLayerAdjacency(idx.cfg, idx.levels, idx.layers, idx.count, idx.entryPoint, idx.maxLayer)
 }
 
-func validateLayerAdjacency(cfg Config, levels []int, layers [][][]int, count int, entryPoint int, maxLayer int) error {
-	if len(layers) != maxLayer+1 {
-		return fmt.Errorf("fasthnsw: layer count %d does not match max layer %d", len(layers), maxLayer)
-	}
-	for layer, adjacency := range layers {
-		if len(adjacency) != count {
-			return fmt.Errorf("fasthnsw: layer %d adjacency length %d does not match vector count %d", layer, len(adjacency), count)
-		}
-		maxDegree := layerMaxDegree(cfg, layer)
-		for sourceID, neighbors := range adjacency {
-			if levels[sourceID] < layer {
-				if len(neighbors) != 0 {
-					return fmt.Errorf("fasthnsw: layer %d node %d is below layer but has neighbors", layer, sourceID)
-				}
-				continue
-			}
-			if len(neighbors) > maxDegree {
-				return fmt.Errorf("fasthnsw: layer %d node %d has degree %d above bound %d", layer, sourceID, len(neighbors), maxDegree)
-			}
-			seen := make(map[int]bool, len(neighbors))
-			for _, neighborID := range neighbors {
-				if neighborID < 0 || neighborID >= count {
-					return fmt.Errorf("fasthnsw: layer %d node %d neighbor %d out of range", layer, sourceID, neighborID)
-				}
-				if neighborID == sourceID {
-					return fmt.Errorf("fasthnsw: layer %d node %d contains self-neighbor", layer, sourceID)
-				}
-				if levels[neighborID] < layer {
-					return fmt.Errorf("fasthnsw: layer %d node %d links to node %d below layer", layer, sourceID, neighborID)
-				}
-				if seen[neighborID] {
-					return fmt.Errorf("fasthnsw: layer %d node %d contains duplicate neighbor %d", layer, sourceID, neighborID)
-				}
-				seen[neighborID] = true
-			}
-		}
-	}
-	if levels[entryPoint] < maxLayer {
-		return fmt.Errorf("fasthnsw: entry point %d is below max layer %d", entryPoint, maxLayer)
-	}
-	return nil
-}
-
 func validatePersistedConfigForWrite(cfg Config) error {
 	if _, err := normalizeConfig(cfg); err != nil {
 		return fmt.Errorf("fasthnsw: invalid index config: %w", err)
@@ -494,13 +451,6 @@ func validatePersistedConfigForWrite(cfg Config) error {
 		return fmt.Errorf("fasthnsw: CandidateControls %d out of persistence range", cfg.CandidateControls)
 	}
 	return nil
-}
-
-func layerMaxDegree(cfg Config, layer int) int {
-	if layer == 0 {
-		return 2 * cfg.M
-	}
-	return cfg.M
 }
 
 func checkedVectorValueCount(count int, dim int) (int, error) {

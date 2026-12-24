@@ -79,8 +79,8 @@ func TestBuildUsesDoubleDegreeOnBaseLayer(t *testing.T) {
 		if len(neighbors) <= idx.cfg.M {
 			t.Fatalf("base layer node %d degree = %d, want greater than M=%d in complete tiny layer", sourceID, len(neighbors), idx.cfg.M)
 		}
-		if len(neighbors) > baseLayerMaxDegree(idx.cfg) {
-			t.Fatalf("base layer node %d degree = %d, want <= %d", sourceID, len(neighbors), baseLayerMaxDegree(idx.cfg))
+		if len(neighbors) > layerMaxDegree(idx.cfg, 0) {
+			t.Fatalf("base layer node %d degree = %d, want <= %d", sourceID, len(neighbors), layerMaxDegree(idx.cfg, 0))
 		}
 	}
 }
@@ -91,7 +91,7 @@ func TestBuildHNSWLayerCompletesWhenDegreeEqualsBound(t *testing.T) {
 		t.Fatalf("FlattenVectors returned error: %v", err)
 	}
 
-	got, err := buildHNSWLayer(1, []int{0, 1, 2}, 3, flat, dim, Config{Metric: MetricL2}, 2)
+	got, err := buildHNSWLayer(1, []int{0, 1, 2}, flat, dim, Config{Metric: MetricL2}, 2)
 	if err != nil {
 		t.Fatalf("buildHNSWLayer returned error: %v", err)
 	}
@@ -114,14 +114,14 @@ func TestBuildHNSWLayerUsesConstructionLocalVectorOrder(t *testing.T) {
 	labels := []int{1, 2, 0}
 	constructionVectors := copyLayoutVectors(labels, flat, dim)
 
-	got, err := buildHNSWLayer(0, labels, 3, constructionVectors, dim, Config{Metric: MetricL2}, 2)
+	got, err := buildHNSWLayer(0, labels, constructionVectors, dim, Config{Metric: MetricL2}, 2)
 	if err != nil {
 		t.Fatalf("buildHNSWLayer returned error: %v", err)
 	}
 
 	assertAdjacency(t, got, [][]int{
-		{2, 1},
-		{2, 0},
+		{1, 2},
+		{0, 2},
 		{1, 0},
 	})
 }
@@ -461,7 +461,7 @@ func TestBuildLayerInvariants(t *testing.T) {
 		}
 		maxDegree := idx.cfg.M
 		if layerID == 0 {
-			maxDegree = baseLayerMaxDegree(idx.cfg)
+			maxDegree = layerMaxDegree(idx.cfg, 0)
 		}
 		for sourceID, neighbors := range layer {
 			if idx.levels[sourceID] < layerID && len(neighbors) != 0 {

@@ -89,7 +89,7 @@ func BenchmarkLayerConstruction(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := buildHNSWLayer(0, nodes, len(nodes), vectors, dim, cfg, baseLayerMaxDegree(cfg)); err != nil {
+		if _, err := buildHNSWLayer(0, nodes, vectors, dim, cfg, layerMaxDegree(cfg, 0)); err != nil {
 			b.Fatalf("buildHNSWLayer returned error: %v", err)
 		}
 	}

@@ -1,29 +1,6 @@
 package core
 
-import (
-	"fmt"
-	"math/rand"
-)
-
-type levelSampler struct {
-	rng   *rand.Rand
-	count int
-}
-
-func newLevelSampler(seed int64) *levelSampler {
-	return &levelSampler{rng: rand.New(rand.NewSource(seed))}
-}
-
-func (s *levelSampler) advance(count int, maxDegree int) {
-	for s.count < count {
-		s.next(maxDegree)
-	}
-}
-
-func (s *levelSampler) next(maxDegree int) int {
-	s.count++
-	return sampleLevel(s.rng, maxDegree)
-}
+import "fmt"
 
 // AddVector appends one vector to the index and inserts it with the standard
 // HNSW insertion algorithm.
@@ -41,7 +18,7 @@ func (idx *Index) AddVector(vector []float32) (int, error) {
 		return -1, err
 	}
 	if idx.count > 0 {
-		if err := idx.validateIncrementalGraphState(); err != nil {
+		if err := idx.validateGraphForMutation(); err != nil {
 			return -1, err
 		}
 	}
@@ -96,33 +73,6 @@ func (idx *Index) validateAddVectorInput(vector []float32) error {
 		dim = idx.cfg.Dim
 	}
 	return validateVector(vector, dim, "vector")
-}
-
-func (idx *Index) validateIncrementalGraphState() error {
-	if !idx.graphReady {
-		return ErrIndexNotBuilt
-	}
-	if idx.dim <= 0 {
-		return fmt.Errorf("fasthnsw: index dimension must be positive")
-	}
-	if len(idx.vectors) != idx.count*idx.dim {
-		return fmt.Errorf("fasthnsw: flat vector length %d does not match count*dim %d", len(idx.vectors), idx.count*idx.dim)
-	}
-	if len(idx.levels) != idx.count {
-		return fmt.Errorf("fasthnsw: level count %d does not match vector count %d", len(idx.levels), idx.count)
-	}
-	if idx.entryPoint < 0 || idx.entryPoint >= idx.count {
-		return fmt.Errorf("fasthnsw: entry point %d out of range", idx.entryPoint)
-	}
-	if idx.maxLayer < 0 || len(idx.layers) != idx.maxLayer+1 {
-		return fmt.Errorf("fasthnsw: layer count %d does not match max layer %d", len(idx.layers), idx.maxLayer)
-	}
-	for layer, adjacency := range idx.layers {
-		if len(adjacency) != idx.count {
-			return fmt.Errorf("fasthnsw: layer %d adjacency length %d does not match vector count %d", layer, len(adjacency), idx.count)
-		}
-	}
-	return nil
 }
 
 func prepareStoredVector(vector []float32, dim int, metric Metric) ([]float32, error) {

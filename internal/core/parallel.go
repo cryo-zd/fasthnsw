@@ -2,10 +2,9 @@ package core
 
 import "sync"
 
-// effectiveWorkerCount clamps a requested worker count to the amount of
-// node-local work available. Non-positive values are treated as sequential
-// inside hot-path helpers because public config normalization is the boundary
-// that expands zero to the package default.
+// effectiveWorkerCount clamps a requested worker count to the available
+// node-local work. Hot-path helpers treat non-positive values as sequential;
+// normalizeConfig is the boundary that expands zero to the package default.
 func effectiveWorkerCount(workers int, count int) int {
 	if workers <= 1 || count <= 1 {
 		return 1
@@ -13,17 +12,37 @@ func effectiveWorkerCount(workers int, count int) int {
 	return min(workers, count)
 }
 
-// parallelForNodes runs fn over node ids [0,count) using deterministic
-// contiguous partitions. Worker i receives the half-open interval
-// [i*count/workerCount, (i+1)*count/workerCount). Integer division does not
-// drop remainder nodes: adjacent intervals meet exactly, the first interval
-// starts at 0, and the final interval ends at count. Each node id is therefore
-// visited exactly once, and the loop condition nodeID < end prevents
-// nodeID >= count.
-//
-// Errors are returned in node-id order after all workers finish. Callers must
-// ensure fn writes only node-local output or worker-local scratch.
-func parallelForNodes(count int, workers int, fn func(workerID int, nodeID int) error) error {
+// parallelForNodes runs fn over node ids [0, count) using deterministic
+// contiguous partitions. Worker i receives [i*count/workerCount,
+// (i+1)*count/workerCount), so every node id is visited exactly once and the
+// partition boundaries do not depend on scheduling. Callers must ensure fn
+// writes only node-local output or worker-local scratch.
+func parallelForNodes(count int, workers int, fn func(workerID int, nodeID int)) {
+	workerCount := effectiveWorkerCount(workers, count)
+	if workerCount == 1 {
+		for nodeID := range count {
+			fn(0, nodeID)
+		}
+		return
+	}
+
+	var wg sync.WaitGroup
+	for workerID := range workerCount {
+		start := workerID * count / workerCount
+		end := (workerID + 1) * count / workerCount
+		wg.Go(func() {
+			for nodeID := start; nodeID < end; nodeID++ {
+				fn(workerID, nodeID)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// parallelForNodesErr is the fallible variant of parallelForNodes. Errors are
+// collected per node and returned in node-id order after all workers finish so
+// callers observe the same error regardless of worker scheduling.
+func parallelForNodesErr(count int, workers int, fn func(workerID int, nodeID int) error) error {
 	workerCount := effectiveWorkerCount(workers, count)
 	if workerCount == 1 {
 		for nodeID := range count {

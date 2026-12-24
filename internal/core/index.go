@@ -12,8 +12,8 @@ type Index struct {
 
 	// vectors is a flat count*dim block, even though Build accepts [][]float32.
 	// The flat layout improves locality for distance-heavy construction and
-	// search, avoids retaining caller-owned slice backing arrays, and keeps the
-	// future persistence format straightforward.
+	// search, avoids retaining caller-owned slice backing arrays, and keeps
+	// persistence a simple contiguous float block.
 	vectors []float32
 	dim     int
 	count   int
@@ -49,6 +49,19 @@ func (idx *Index) Build(vectors [][]float32) error {
 	if idx == nil {
 		return fmt.Errorf("fasthnsw: nil index")
 	}
+	if err := idx.loadVectors(vectors); err != nil {
+		return err
+	}
+	if err := idx.buildSearchableGraph(); err != nil {
+		idx.resetSearchableGraph()
+		return err
+	}
+	return nil
+}
+
+// loadVectors copies validated input into index storage and clears any
+// previously searchable graph.
+func (idx *Index) loadVectors(vectors [][]float32) error {
 	flat, dim, err := FlattenVectors(vectors, idx.cfg.Dim, idx.cfg.Metric)
 	if err != nil {
 		return err
@@ -58,16 +71,12 @@ func (idx *Index) Build(vectors [][]float32) error {
 	idx.count = len(vectors)
 	idx.cfg.Dim = dim
 	idx.resetSearchableGraph()
-	if err := idx.buildSearchableGraph(); err != nil {
-		idx.resetSearchableGraph()
-		return err
-	}
 	return nil
 }
 
 // resetSearchableGraph clears graph metadata when index-owned vectors are
-// replaced or future construction rebuilds the graph. It only resets state;
-// graph invariants are established by construction code, not revalidated here.
+// replaced. Graph invariants are established by construction code, not
+// revalidated here.
 func (idx *Index) resetSearchableGraph() {
 	idx.layers = nil
 	idx.levels = nil
@@ -126,39 +135,4 @@ func Load(r io.Reader) (*Index, error) {
 		return nil, fmt.Errorf("fasthnsw: nil reader")
 	}
 	return loadIndex(r)
-}
-
-// validateVectors checks the public dataset shape and returns its dimension.
-func validateVectors(vectors [][]float32, configuredDim int) (int, error) {
-	if len(vectors) == 0 {
-		return 0, fmt.Errorf("fasthnsw: vectors must not be empty")
-	}
-
-	dim := configuredDim
-	if dim == 0 {
-		dim = len(vectors[0])
-	}
-	if dim <= 0 {
-		return 0, fmt.Errorf("fasthnsw: vector dimension must be positive")
-	}
-
-	for i, vector := range vectors {
-		if len(vector) != dim {
-			return 0, fmt.Errorf("fasthnsw: vector %d has dimension %d, want %d", i, len(vector), dim)
-		}
-	}
-	return dim, nil
-}
-
-// validateVector checks one public query or vector against a configured
-// dimension. A zero configured dimension means the caller has not fixed a
-// dimension yet.
-func validateVector(vector []float32, configuredDim int, name string) error {
-	if len(vector) == 0 {
-		return fmt.Errorf("fasthnsw: %s vector must not be empty", name)
-	}
-	if configuredDim > 0 && len(vector) != configuredDim {
-		return fmt.Errorf("fasthnsw: %s vector has dimension %d, want %d", name, len(vector), configuredDim)
-	}
-	return nil
 }

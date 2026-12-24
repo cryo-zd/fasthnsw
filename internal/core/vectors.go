@@ -3,15 +3,8 @@ package core
 import "fmt"
 
 // FlattenVectors validates and copies public [][]float32 input into the flat
-// vector storage used internally by Index.
-//
-// The public API accepts [][]float32 because it is convenient for callers, but
-// the index owns one contiguous []float32 block internally. That layout keeps
-// distance-heavy construction and search more cache-friendly, avoids retaining
-// user-owned slice backing arrays, reduces per-vector slice header and GC
-// overhead, and makes future persistence a simple count*dim float block. For
-// cosine indexes, this is also where the stored representation is normalized
-// without mutating caller input.
+// vector storage used internally by Index. For cosine indexes it normalizes
+// stored vectors without mutating caller input.
 func FlattenVectors(vectors [][]float32, configuredDim int, metric Metric) ([]float32, int, error) {
 	dim, err := validateVectors(vectors, configuredDim)
 	if err != nil {
@@ -35,9 +28,43 @@ func FlattenVectors(vectors [][]float32, configuredDim int, metric Metric) ([]fl
 	return flat, dim, nil
 }
 
-// vectorAt returns a view of one vector in flat storage.
-// Callers must pass a valid id; this helper is kept small for hot distance
-// loops and relies on earlier validation and graph bounds checks.
+// validateVectors checks the public dataset shape and returns its dimension.
+func validateVectors(vectors [][]float32, configuredDim int) (int, error) {
+	if len(vectors) == 0 {
+		return 0, fmt.Errorf("fasthnsw: vectors must not be empty")
+	}
+
+	dim := configuredDim
+	if dim == 0 {
+		dim = len(vectors[0])
+	}
+	if dim <= 0 {
+		return 0, fmt.Errorf("fasthnsw: vector dimension must be positive")
+	}
+
+	for i, vector := range vectors {
+		if len(vector) != dim {
+			return 0, fmt.Errorf("fasthnsw: vector %d has dimension %d, want %d", i, len(vector), dim)
+		}
+	}
+	return dim, nil
+}
+
+// validateVector checks one public query or vector against a configured
+// dimension. A zero configured dimension means the caller has not fixed a
+// dimension yet.
+func validateVector(vector []float32, configuredDim int, name string) error {
+	if len(vector) == 0 {
+		return fmt.Errorf("fasthnsw: %s vector must not be empty", name)
+	}
+	if configuredDim > 0 && len(vector) != configuredDim {
+		return fmt.Errorf("fasthnsw: %s vector has dimension %d, want %d", name, len(vector), configuredDim)
+	}
+	return nil
+}
+
+// vectorAt returns a view of one vector in flat storage. Callers must pass a
+// valid id; this helper is kept small for hot distance loops.
 func vectorAt(vectors []float32, dim int, id int) []float32 {
 	start := id * dim
 	return vectors[start : start+dim]

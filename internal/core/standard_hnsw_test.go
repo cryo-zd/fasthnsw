@@ -34,7 +34,7 @@ func TestStandardHNSWDegreeBounds(t *testing.T) {
 	}
 
 	for layer, adjacency := range idx.layers {
-		maxDegree := standardLayerMaxDegree(idx.cfg, layer)
+		maxDegree := layerMaxDegree(idx.cfg, layer)
 		for nodeID, neighbors := range adjacency {
 			if len(neighbors) > maxDegree {
 				t.Fatalf("layer %d node %d degree = %d, want <= %d", layer, nodeID, len(neighbors), maxDegree)
