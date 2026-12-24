@@ -130,12 +130,9 @@ func copyLayers(layers [][][]int) [][][]int {
 	return out
 }
 
-func TestBuildStandardHNSWSearchesTinyDataset(t *testing.T) {
+func TestAddVectorSequentialBuildSearchesTinyDataset(t *testing.T) {
 	vectors := lineVectors(6)
-	idx, err := BuildStandardHNSWForBenchmark(Config{Dim: 1, M: 4, ConstructionL: 8, Seed: 7}, vectors)
-	if err != nil {
-		t.Fatalf("BuildStandardHNSWForBenchmark returned error: %v", err)
-	}
+	idx := mustAddVectorsIndex(t, Config{Dim: 1, M: 4, ConstructionL: 8, Seed: 7}, vectors)
 
 	query := []float32{2.2}
 	got, err := idx.Search(query, 3, 8)
@@ -149,11 +146,8 @@ func TestBuildStandardHNSWSearchesTinyDataset(t *testing.T) {
 	assertResults(t, got, want)
 }
 
-func TestStandardHNSWDegreeBounds(t *testing.T) {
-	idx, err := BuildStandardHNSWForBenchmark(Config{Dim: 4, M: 4, ConstructionL: 12, Seed: 13}, synth.UniformVectors(160, 4))
-	if err != nil {
-		t.Fatalf("BuildStandardHNSWForBenchmark returned error: %v", err)
-	}
+func TestAddVectorBuildDegreeBounds(t *testing.T) {
+	idx := mustAddVectorsIndex(t, Config{Dim: 4, M: 4, ConstructionL: 12, Seed: 13}, synth.UniformVectors(160, 4))
 
 	for layer, adjacency := range idx.layers {
 		maxDegree := layerMaxDegree(idx.cfg, layer)
@@ -165,31 +159,25 @@ func TestStandardHNSWDegreeBounds(t *testing.T) {
 	}
 }
 
-func TestStandardHNSWBuildIsDeterministic(t *testing.T) {
+func TestAddVectorSequentialBuildIsDeterministic(t *testing.T) {
 	vectors := synth.ClusteredVectors(96, 4, 8)
 	cfg := Config{Dim: 4, M: 4, ConstructionL: 12, Seed: 19}
 
-	left, err := BuildStandardHNSWForBenchmark(cfg, vectors)
-	if err != nil {
-		t.Fatalf("left BuildStandardHNSWForBenchmark returned error: %v", err)
-	}
-	right, err := BuildStandardHNSWForBenchmark(cfg, vectors)
-	if err != nil {
-		t.Fatalf("right BuildStandardHNSWForBenchmark returned error: %v", err)
-	}
+	left := mustAddVectorsIndex(t, cfg, vectors)
+	right := mustAddVectorsIndex(t, cfg, vectors)
 
 	if !reflect.DeepEqual(left.levels, right.levels) {
-		t.Fatal("standard HNSW levels differ under fixed seed")
+		t.Fatal("incremental levels differ under fixed seed")
 	}
 	if left.entryPoint != right.entryPoint || left.maxLayer != right.maxLayer {
-		t.Fatalf("standard HNSW graph metadata differs: entry %d/%d maxLayer %d/%d", left.entryPoint, right.entryPoint, left.maxLayer, right.maxLayer)
+		t.Fatalf("incremental graph metadata differs: entry %d/%d maxLayer %d/%d", left.entryPoint, right.entryPoint, left.maxLayer, right.maxLayer)
 	}
 	if !reflect.DeepEqual(left.layers, right.layers) {
-		t.Fatal("standard HNSW layers differ under fixed seed")
+		t.Fatal("incremental layers differ under fixed seed")
 	}
 }
 
-func TestSelectStandardHNSWNeighborsUsesDiversityHeuristic(t *testing.T) {
+func TestSelectIncrementalNeighborsUsesDiversityHeuristic(t *testing.T) {
 	flat, dim, err := FlattenVectors([][]float32{
 		{0},
 		{1},
@@ -205,26 +193,23 @@ func TestSelectStandardHNSWNeighborsUsesDiversityHeuristic(t *testing.T) {
 		resultForNode(flat, dim, MetricL2, 3, vectorAt(flat, dim, 0)),
 	}
 
-	got, err := selectStandardHNSWNeighbors(0, candidates, 3, make([][]int, 4), flat, dim, MetricL2, false, false)
+	got, err := selectIncrementalNeighbors(0, candidates, 3, make([][]int, 4), flat, dim, MetricL2, false, false)
 	if err != nil {
-		t.Fatalf("selectStandardHNSWNeighbors returned error: %v", err)
+		t.Fatalf("selectIncrementalNeighbors returned error: %v", err)
 	}
 	assertIntSlice(t, got, []int{1, 3})
 
-	got, err = selectStandardHNSWNeighbors(0, candidates, 3, make([][]int, 4), flat, dim, MetricL2, false, true)
+	got, err = selectIncrementalNeighbors(0, candidates, 3, make([][]int, 4), flat, dim, MetricL2, false, true)
 	if err != nil {
-		t.Fatalf("selectStandardHNSWNeighbors keep-pruned returned error: %v", err)
+		t.Fatalf("selectIncrementalNeighbors keep-pruned returned error: %v", err)
 	}
 	assertIntSlice(t, got, []int{1, 3, 2})
 }
 
-func TestStandardHNSWRecallOnGeneratedData(t *testing.T) {
+func TestAddVectorSequentialBuildRecallOnGeneratedData(t *testing.T) {
 	vectors := synth.ClusteredVectors(240, 8, 12)
 	queries := synth.ClusteredQueries(24, 8, 12)
-	idx, err := BuildStandardHNSWForBenchmark(Config{Dim: 8, M: 8, ConstructionL: 24, Seed: 23}, vectors)
-	if err != nil {
-		t.Fatalf("BuildStandardHNSWForBenchmark returned error: %v", err)
-	}
+	idx := mustAddVectorsIndex(t, Config{Dim: 8, M: 8, ConstructionL: 24, Seed: 23}, vectors)
 
 	var hits int
 	var total int
@@ -243,6 +228,20 @@ func TestStandardHNSWRecallOnGeneratedData(t *testing.T) {
 	}
 	recall := float64(hits) / float64(total)
 	if recall < 0.85 {
-		t.Fatalf("standard HNSW Recall@10 = %.3f, want >= 0.85", recall)
+		t.Fatalf("incremental HNSW Recall@10 = %.3f, want >= 0.85", recall)
 	}
+}
+
+func mustAddVectorsIndex(t *testing.T, cfg Config, vectors [][]float32) *Index {
+	t.Helper()
+	idx, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+	for i, vector := range vectors {
+		if _, err := idx.AddVector(vector); err != nil {
+			t.Fatalf("AddVector %d returned error: %v", i, err)
+		}
+	}
+	return idx
 }

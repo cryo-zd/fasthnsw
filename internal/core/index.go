@@ -31,6 +31,10 @@ type Index struct {
 	// levelSampler is transient state for AddVector. It is reconstructed lazily
 	// from cfg.Seed and count after Load, so it is intentionally not persisted.
 	levelSampler *levelSampler
+
+	// insertScratch is reused by AddVector's graph searches to avoid
+	// reallocating the visited table and heaps on every insertion.
+	insertScratch graphSearchScratch
 }
 
 // New creates an index with validated configuration.
@@ -85,6 +89,7 @@ func (idx *Index) resetSearchableGraph() {
 	idx.maxLayer = -1
 	idx.graphReady = false
 	idx.levelSampler = nil
+	idx.insertScratch = graphSearchScratch{}
 }
 
 // Search returns the approximate nearest neighbors for query using HNSW graph
