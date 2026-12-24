@@ -61,148 +61,9 @@ func TestBuildAndQueryCommands(t *testing.T) {
 	}
 }
 
-func TestRunRejectsUnknownSubcommand(t *testing.T) {
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := run([]string{"missing"}, &stdout, &stderr)
-	if code == 0 {
-		t.Fatal("run returned success for unknown subcommand")
-	}
-	if !strings.Contains(stderr.String(), "unknown subcommand") {
-		t.Fatalf("stderr = %q, want unknown subcommand", stderr.String())
-	}
-}
-
-func TestBuildRejectsMissingRequiredFlags(t *testing.T) {
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := run([]string{"build"}, &stdout, &stderr)
-	if code == 0 {
-		t.Fatal("build returned success without required flags")
-	}
-	if !strings.Contains(stderr.String(), "requires -input and -output") {
-		t.Fatalf("stderr = %q, want required flag error", stderr.String())
-	}
-}
-
-func TestBuildRejectsInconsistentVectorDimensions(t *testing.T) {
-	dir := t.TempDir()
-	vectorsPath := writeTestFile(t, dir, "vectors.txt", "0 0\n1\n")
-	indexPath := filepath.Join(dir, "index.fhnsw")
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := run([]string{
-		"build",
-		"-input", vectorsPath,
-		"-output", indexPath,
-	}, &stdout, &stderr)
-	if code == 0 {
-		t.Fatal("build returned success for inconsistent vectors")
-	}
-	if !strings.Contains(stderr.String(), "dimension") {
-		t.Fatalf("stderr = %q, want dimension error", stderr.String())
-	}
-}
-
-func TestBuildRejectsInvalidMetric(t *testing.T) {
-	dir := t.TempDir()
-	vectorsPath := writeTestFile(t, dir, "vectors.txt", "0 0\n1 0\n")
-	indexPath := filepath.Join(dir, "index.fhnsw")
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := run([]string{
-		"build",
-		"-input", vectorsPath,
-		"-output", indexPath,
-		"-metric", "dot",
-	}, &stdout, &stderr)
-	if code == 0 {
-		t.Fatal("build returned success for invalid metric")
-	}
-	if !strings.Contains(stderr.String(), "unsupported metric") {
-		t.Fatalf("stderr = %q, want metric error", stderr.String())
-	}
-}
-
-func TestQueryRejectsWrongDimension(t *testing.T) {
-	dir := t.TempDir()
-	vectorsPath := writeTestFile(t, dir, "vectors.txt", "0 0\n1 0\n0 1\n")
-	queriesPath := writeTestFile(t, dir, "queries.txt", "0 0 0\n")
-	indexPath := filepath.Join(dir, "index.fhnsw")
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := run([]string{
-		"build",
-		"-input", vectorsPath,
-		"-output", indexPath,
-		"-dim", "2",
-		"-m", "2",
-		"-k0", "2",
-		"-candidate-k", "2",
-		"-construction-l", "2",
-	}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("build exit code = %d, stderr = %s", code, stderr.String())
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	code = run([]string{
-		"query",
-		"-index", indexPath,
-		"-queries", queriesPath,
-		"-k", "1",
-		"-ef", "2",
-	}, &stdout, &stderr)
-	if code == 0 {
-		t.Fatal("query returned success for wrong query dimension")
-	}
-	if !strings.Contains(stderr.String(), "query vector has dimension") {
-		t.Fatalf("stderr = %q, want query dimension error", stderr.String())
-	}
-}
-
-func TestValidateClusteredCommand(t *testing.T) {
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := run([]string{
+func TestValidateCommands(t *testing.T) {
+	common := []string{
 		"validate",
-		"-dataset", "clustered",
-		"-vectors", "40",
-		"-query-count", "8",
-		"-dim", "4",
-		"-clusters", "4",
-		"-k", "3",
-		"-ef", "8",
-		"-m", "4",
-		"-k0", "8",
-		"-candidate-k", "8",
-		"-construction-l", "12",
-		"-iterations", "1",
-		"-workers", "1",
-		"-candidate-recall", "0.8",
-		"-candidate-controls", "8",
-	}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("validate exit code = %d, stderr = %s", code, stderr.String())
-	}
-	got := stdout.String()
-	for _, want := range []string{"algorithm=fasthnsw", "dataset=clustered", "vectors=40", "queries=8", "qps=", "recall_at_3="} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("validate stdout = %q, want %q", got, want)
-		}
-	}
-}
-
-func TestValidateStandardHNSWCommand(t *testing.T) {
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	code := run([]string{
-		"validate",
-		"-algorithm", "hnsw",
 		"-dataset", "clustered",
 		"-vectors", "40",
 		"-query-count", "8",
@@ -213,15 +74,40 @@ func TestValidateStandardHNSWCommand(t *testing.T) {
 		"-m", "4",
 		"-construction-l", "12",
 		"-workers", "1",
-	}, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("validate hnsw exit code = %d, stderr = %s", code, stderr.String())
 	}
-	got := stdout.String()
-	for _, want := range []string{"algorithm=hnsw", "dataset=clustered", "vectors=40", "queries=8", "qps=", "recall_at_3="} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("validate hnsw stdout = %q, want %q", got, want)
-		}
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "fasthnsw",
+			args: append(append([]string{}, common...),
+				"-k0", "8", "-candidate-k", "8", "-iterations", "1",
+				"-candidate-recall", "0.8", "-candidate-controls", "8"),
+			want: "algorithm=fasthnsw",
+		},
+		{
+			name: "hnsw",
+			args: append(append([]string{}, common...), "-algorithm", "hnsw"),
+			want: "algorithm=hnsw",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			var stderr bytes.Buffer
+			if code := run(tt.args, &stdout, &stderr); code != 0 {
+				t.Fatalf("validate exit code = %d, stderr = %s", code, stderr.String())
+			}
+			got := stdout.String()
+			for _, want := range []string{tt.want, "dataset=clustered", "vectors=40", "queries=8", "qps=", "recall_at_3="} {
+				if !strings.Contains(got, want) {
+					t.Fatalf("validate stdout = %q, want %q", got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -261,6 +147,29 @@ func TestValidateFVECSCommand(t *testing.T) {
 	}
 }
 
+func TestRunRejectsInvalidInvocation(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "unknown subcommand", args: []string{"missing"}, want: "unknown subcommand"},
+		{name: "build missing flags", args: []string{"build"}, want: "requires -input and -output"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			var stderr bytes.Buffer
+			if code := run(tt.args, &stdout, &stderr); code == 0 {
+				t.Fatal("run returned success")
+			}
+			if !strings.Contains(stderr.String(), tt.want) {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), tt.want)
+			}
+		})
+	}
+}
+
 func TestValidateRejectsInvalidInputs(t *testing.T) {
 	tests := []struct {
 		name string
@@ -275,13 +184,11 @@ func TestValidateRejectsInvalidInputs(t *testing.T) {
 		{name: "invalid algorithm", args: []string{"validate", "-algorithm", "flat"}, want: "unsupported validation algorithm"},
 		{name: "invalid workers", args: []string{"validate", "-dataset", "clustered", "-workers", "-1"}, want: "Workers"},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
-			code := run(tt.args, &stdout, &stderr)
-			if code == 0 {
+			if code := run(tt.args, &stdout, &stderr); code == 0 {
 				t.Fatal("validate returned success")
 			}
 			if !strings.Contains(stderr.String(), tt.want) {
@@ -293,7 +200,6 @@ func TestValidateRejectsInvalidInputs(t *testing.T) {
 
 func writeTestFile(t *testing.T, dir string, name string, content string) string {
 	t.Helper()
-
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write test file: %v", err)

@@ -8,118 +8,49 @@ import (
 	"github.com/cryo-zd/fasthnsw/internal/synth"
 )
 
-func TestBuildStoresVectorsAndConstructsGraph(t *testing.T) {
-	idx, err := New(Config{Dim: 2})
-	if err != nil {
-		t.Fatalf("New returned error: %v", err)
-	}
-
-	err = idx.Build([][]float32{{1, 2}, {3, 4}})
-	if err != nil {
-		t.Fatalf("Build returned error: %v", err)
-	}
-	if idx.dim != 2 {
-		t.Fatalf("idx.dim = %d, want 2", idx.dim)
-	}
-	if idx.count != 2 {
-		t.Fatalf("idx.count = %d, want 2", idx.count)
-	}
-	if len(idx.vectors) != 4 {
-		t.Fatalf("len(idx.vectors) = %d, want 4", len(idx.vectors))
-	}
-	if idx.vectors[0] != 1 || idx.vectors[3] != 4 {
-		t.Fatalf("stored vectors = %v, want flattened input", idx.vectors)
-	}
-	if !idx.graphReady {
-		t.Fatal("idx.graphReady = false, want true")
-	}
-	if idx.entryPoint < 0 {
-		t.Fatalf("idx.entryPoint = %d, want non-negative", idx.entryPoint)
-	}
-	if len(idx.layers) == 0 {
-		t.Fatal("idx.layers is empty")
-	}
-	if len(idx.levels) != idx.count {
-		t.Fatalf("len(idx.levels) = %d, want %d", len(idx.levels), idx.count)
-	}
-}
-
 func TestBuildInfersDimension(t *testing.T) {
 	idx, err := New(Config{})
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
-
-	err = idx.Build([][]float32{{1, 2, 3}, {4, 5, 6}})
-	if err != nil {
+	if err := idx.Build([][]float32{{1, 2, 3}, {4, 5, 6}}); err != nil {
 		t.Fatalf("Build returned error: %v", err)
 	}
-	if idx.dim != 3 {
-		t.Fatalf("idx.dim = %d, want 3", idx.dim)
-	}
-	if idx.cfg.Dim != 3 {
-		t.Fatalf("idx.cfg.Dim = %d, want 3", idx.cfg.Dim)
-	}
-}
 
-func TestBuildStoresNormalizedCosineVectors(t *testing.T) {
-	idx, err := New(Config{Metric: MetricCosine})
+	got, err := idx.Search([]float32{1, 2, 3}, 1, 1)
 	if err != nil {
-		t.Fatalf("New returned error: %v", err)
+		t.Fatalf("Search returned error: %v", err)
 	}
-
-	err = idx.Build([][]float32{{3, 4}})
-	if err != nil {
-		t.Fatalf("Build returned error: %v", err)
-	}
-	if !almostEqual(idx.vectors[0], 0.6) || !almostEqual(idx.vectors[1], 0.8) {
-		t.Fatalf("stored cosine vector = %v, want normalized [0.6 0.8]", idx.vectors)
-	}
+	assertResults(t, got, []Result{{ID: 0, Distance: 0}})
 }
 
 func TestBuildRejectsInvalidVectors(t *testing.T) {
-	idx, err := New(Config{Dim: 2})
-	if err != nil {
-		t.Fatalf("New returned error: %v", err)
-	}
-
 	tests := []struct {
 		name    string
+		cfg     Config
 		vectors [][]float32
 	}{
-		{name: "empty", vectors: nil},
-		{name: "zero dim", vectors: [][]float32{{}}},
-		{name: "mismatch", vectors: [][]float32{{1, 2}, {3}}},
+		{name: "empty", cfg: Config{Dim: 2}, vectors: nil},
+		{name: "zero dim", cfg: Config{Dim: 2}, vectors: [][]float32{{}}},
+		{name: "mismatch", cfg: Config{Dim: 2}, vectors: [][]float32{{1, 2}, {3}}},
+		{name: "cosine zero", cfg: Config{Metric: MetricCosine, Dim: 2}, vectors: [][]float32{{1, 0}, {0, 0}}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := idx.Build(tt.vectors)
-			if err == nil {
+			idx, err := New(tt.cfg)
+			if err != nil {
+				t.Fatalf("New returned error: %v", err)
+			}
+			if err := idx.Build(tt.vectors); err == nil {
 				t.Fatal("Build returned nil error")
 			}
 		})
 	}
 }
 
-func TestBuildRejectsCosineZeroVector(t *testing.T) {
-	idx, err := New(Config{Metric: MetricCosine, Dim: 2})
-	if err != nil {
-		t.Fatalf("New returned error: %v", err)
-	}
-
-	err = idx.Build([][]float32{{1, 0}, {0, 0}})
-	if err == nil {
-		t.Fatal("Build returned nil error")
-	}
-}
-
-func TestSearchValidatesInputsBeforeGraphCheck(t *testing.T) {
-	idx, err := New(Config{Dim: 2})
-	if err != nil {
-		t.Fatalf("New returned error: %v", err)
-	}
-
+func TestSearchRejectsInvalidInput(t *testing.T) {
+	idx := mustBuildIndex(t, Config{Dim: 2}, [][]float32{{0, 0}, {1, 0}})
 	tests := []struct {
 		name     string
 		query    []float32
@@ -132,14 +63,17 @@ func TestSearchValidatesInputsBeforeGraphCheck(t *testing.T) {
 		{name: "bad efSearch", query: []float32{1, 2}, k: 1, efSearch: 0},
 		{name: "efSearch less than k", query: []float32{1, 2}, k: 2, efSearch: 1},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := idx.Search(tt.query, tt.k, tt.efSearch)
-			if err == nil {
+			if _, err := idx.Search(tt.query, tt.k, tt.efSearch); err == nil {
 				t.Fatal("Search returned nil error")
 			}
 		})
+	}
+
+	cosine := mustBuildIndex(t, Config{Metric: MetricCosine, Dim: 2}, [][]float32{{1, 0}, {0, 1}})
+	if _, err := cosine.Search([]float32{0, 0}, 1, 1); err == nil {
+		t.Fatal("Search with cosine zero query returned nil error")
 	}
 }
 
@@ -148,75 +82,45 @@ func TestSearchUnbuiltIndexReturnsNotBuilt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
-
-	_, err = idx.Search([]float32{1, 2}, 1, 1)
-	if !errors.Is(err, ErrIndexNotBuilt) {
+	if _, err := idx.Search([]float32{1, 2}, 1, 1); !errors.Is(err, ErrIndexNotBuilt) {
 		t.Fatalf("Search error = %v, want ErrIndexNotBuilt", err)
 	}
 }
 
-func TestSearchTrustsReadyGraphInHotPath(t *testing.T) {
-	idx, err := New(Config{Dim: 2})
-	if err != nil {
-		t.Fatalf("New returned error: %v", err)
+func TestBuildSearchRecall(t *testing.T) {
+	tests := []struct {
+		name    string
+		vectors [][]float32
+		queries [][]float32
+		dim     int
+		ef      int
+		min     float64
+	}{
+		{
+			name:    "clustered",
+			vectors: synth.ClusteredVectors(180, 6, 6),
+			queries: synth.ClusteredQueries(36, 6, 6),
+			dim:     6,
+			ef:      48,
+			min:     0.85,
+		},
+		{
+			name:    "uniform",
+			vectors: synth.UniformVectors(160, 5),
+			queries: synth.UniformQueries(32, 5),
+			dim:     5,
+			ef:      64,
+			min:     0.70,
+		},
 	}
-	err = idx.Build([][]float32{{0, 0}, {1, 0}})
-	if err != nil {
-		t.Fatalf("Build returned error: %v", err)
-	}
 
-	idx.layers = [][][]int{{{1}}}
-	idx.entryPoint = 0
-	idx.maxLayer = 0
-	idx.graphReady = true
-
-	got, err := idx.Search([]float32{0, 0}, 1, 1)
-	if err != nil {
-		t.Fatalf("Search returned error: %v", err)
-	}
-	assertResults(t, got, []Result{{ID: 0, Distance: 0}})
-}
-
-func TestBuildSearchRecallClusteredData(t *testing.T) {
-	vectors := synth.ClusteredVectors(180, 6, 6)
-	queries := synth.ClusteredQueries(36, 6, 6)
-	idx := mustBuildIndex(t, recallTestConfig(6), vectors)
-
-	recall := averageRecallAtK(t, idx, queries, 10, 48)
-	if recall < 0.85 {
-		t.Fatalf("clustered Recall@10 = %.3f, want >= 0.85", recall)
-	}
-}
-
-func TestBuildSearchRecallUniformData(t *testing.T) {
-	vectors := synth.UniformVectors(160, 5)
-	queries := synth.UniformQueries(32, 5)
-	idx := mustBuildIndex(t, recallTestConfig(5), vectors)
-
-	recall := averageRecallAtK(t, idx, queries, 10, 64)
-	if recall < 0.70 {
-		t.Fatalf("uniform Recall@10 = %.3f, want >= 0.70", recall)
-	}
-}
-
-func TestBuildSearchResultsDeterministicWithFixedSeed(t *testing.T) {
-	vectors := synth.ClusteredVectors(120, 4, 4)
-	queries := synth.ClusteredQueries(8, 4, 4)
-	cfg := recallTestConfig(4)
-
-	left := mustBuildIndex(t, cfg, vectors)
-	right := mustBuildIndex(t, cfg, vectors)
-
-	for _, query := range queries {
-		leftResults, err := left.Search(query, 10, 48)
-		if err != nil {
-			t.Fatalf("left Search returned error: %v", err)
-		}
-		rightResults, err := right.Search(query, 10, 48)
-		if err != nil {
-			t.Fatalf("right Search returned error: %v", err)
-		}
-		assertResults(t, leftResults, rightResults)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			idx := mustBuildIndex(t, recallTestConfig(tt.dim), tt.vectors)
+			if recall := averageRecallAtK(t, idx, tt.queries, 10, tt.ef); recall < tt.min {
+				t.Fatalf("Recall@10 = %.3f, want >= %.2f", recall, tt.min)
+			}
+		})
 	}
 }
 

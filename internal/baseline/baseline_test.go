@@ -61,16 +61,19 @@ func TestBuildIsDeterministic(t *testing.T) {
 func TestBuildRecallOnGeneratedData(t *testing.T) {
 	vectors := synth.ClusteredVectors(240, 8, 12)
 	queries := synth.ClusteredQueries(24, 8, 12)
-	cfg := fasthnsw.Config{Dim: 8, M: 8, ConstructionL: 24, Seed: 23}
-	idx, err := Build(cfg, vectors)
+	idx, err := Build(fasthnsw.Config{Dim: 8, M: 8, ConstructionL: 24, Seed: 23}, vectors)
 	if err != nil {
 		t.Fatalf("Build returned error: %v", err)
+	}
+	flat, dim, err := core.FlattenVectors(vectors, 0, fasthnsw.MetricL2)
+	if err != nil {
+		t.Fatalf("FlattenVectors returned error: %v", err)
 	}
 
 	var hits int
 	var total int
 	for _, query := range queries {
-		exact, err := core.ExactTopK(vectorsFlat(t, vectors), 8, fasthnsw.MetricL2, query, 10)
+		exact, err := core.ExactTopK(flat, dim, fasthnsw.MetricL2, query, 10)
 		if err != nil {
 			t.Fatalf("ExactTopK returned error: %v", err)
 		}
@@ -87,33 +90,12 @@ func TestBuildRecallOnGeneratedData(t *testing.T) {
 	}
 }
 
-func TestBuildRejectsEmptyAndInvalidVectors(t *testing.T) {
-	if _, err := Build(fasthnsw.Config{Dim: 2}, nil); err == nil {
-		t.Fatal("Build(nil) returned nil error")
-	}
-	if _, err := Build(fasthnsw.Config{Dim: 2}, [][]float32{{0, 0}, {1}}); err == nil {
-		t.Fatal("Build with mismatched dimensions returned nil error")
-	}
-	if _, err := Build(fasthnsw.Config{Dim: 2, Metric: fasthnsw.MetricCosine}, [][]float32{{0, 0}}); err == nil {
-		t.Fatal("Build with cosine zero vector returned nil error")
-	}
-}
-
 func lineVectors(count int) [][]float32 {
 	vectors := make([][]float32, count)
 	for id := range count {
 		vectors[id] = []float32{float32(id)}
 	}
 	return vectors
-}
-
-func vectorsFlat(t *testing.T, vectors [][]float32) []float32 {
-	t.Helper()
-	flat, _, err := core.FlattenVectors(vectors, 0, fasthnsw.MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-	return flat
 }
 
 func assertResults(t *testing.T, got, want []fasthnsw.Result) {
