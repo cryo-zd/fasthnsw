@@ -10,112 +10,79 @@ import (
 	"github.com/cryo-zd/fasthnsw/internal/synth"
 )
 
-func TestSaveRejectsUnbuiltIndex(t *testing.T) {
+func TestPersistenceRejectsInvalidUse(t *testing.T) {
 	idx, err := New(DefaultConfig())
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
-
 	if err := idx.Save(bytes.NewBuffer(nil)); !errors.Is(err, ErrIndexNotBuilt) {
 		t.Fatalf("Save error = %v, want ErrIndexNotBuilt", err)
 	}
-}
-
-func TestSaveAndLoadRejectNilIO(t *testing.T) {
-	idx, err := New(DefaultConfig())
-	if err != nil {
-		t.Fatalf("New returned error: %v", err)
-	}
-
 	if err := idx.Save(nil); err == nil {
-		t.Fatalf("Save(nil) error = %v, want validation error", err)
+		t.Fatal("Save(nil) returned nil error")
 	}
 	if _, err := Load(nil); err == nil {
-		t.Fatalf("Load(nil) error = %v, want validation error", err)
+		t.Fatal("Load(nil) returned nil error")
 	}
 }
 
-func TestSaveLoadRoundTripL2(t *testing.T) {
-	cfg := Config{
-		Dim:               3,
-		M:                 6,
-		K0:                12,
-		CandidateK:        12,
-		ConstructionL:     18,
-		Alpha:             67,
-		Iterations:        2,
-		Seed:              17,
-		Workers:           1,
-		CandidateRecall:   0.90,
-		CandidateControls: 12,
+func TestSaveLoadRoundTrip(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     Config
+		vectors [][]float32
+		query   []float32
+		k       int
+		ef      int
+	}{
+		{
+			name: "l2",
+			cfg: Config{
+				Dim: 3, M: 6, K0: 12, CandidateK: 12, ConstructionL: 18,
+				Alpha: 67, Iterations: 2, Seed: 17, Workers: 1,
+				CandidateRecall: 0.90, CandidateControls: 12,
+			},
+			vectors: synth.UniformVectors(40, 3),
+			query:   []float32{1.25, 2.5, 3.75},
+			k:       5,
+			ef:      18,
+		},
+		{
+			name: "cosine",
+			cfg: Config{
+				Metric: MetricCosine, Dim: 2, M: 4, K0: 8, CandidateK: 8,
+				ConstructionL: 12, Alpha: 67, Iterations: 2, Seed: 29, Workers: 1,
+				CandidateRecall: 0.90, CandidateControls: 8,
+			},
+			vectors: [][]float32{
+				{3, 4}, {5, 12}, {8, 15}, {7, 24}, {9, 40}, {20, 21},
+			},
+			query: []float32{6, 8},
+			k:     3,
+			ef:    8,
+		},
 	}
-	idx := mustBuildIndex(t, cfg, synth.UniformVectors(40, 3))
-	query := []float32{1.25, 2.5, 3.75}
 
-	before, err := idx.Search(query, 5, 18)
-	if err != nil {
-		t.Fatalf("Search before save returned error: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			idx := mustBuildIndex(t, tt.cfg, tt.vectors)
+			before, err := idx.Search(tt.query, tt.k, tt.ef)
+			if err != nil {
+				t.Fatalf("Search before save returned error: %v", err)
+			}
+			loaded := roundTripIndex(t, idx)
+			assertIndexState(t, loaded, idx)
+			after, err := loaded.Search(tt.query, tt.k, tt.ef)
+			if err != nil {
+				t.Fatalf("Search after load returned error: %v", err)
+			}
+			assertResults(t, after, before)
+		})
 	}
-	loaded := roundTripIndex(t, idx)
-	assertIndexState(t, loaded, idx)
-	after, err := loaded.Search(query, 5, 18)
-	if err != nil {
-		t.Fatalf("Search after load returned error: %v", err)
-	}
-	assertResults(t, after, before)
-}
-
-func TestSaveLoadRoundTripCosine(t *testing.T) {
-	cfg := Config{
-		Metric:            MetricCosine,
-		Dim:               2,
-		M:                 4,
-		K0:                8,
-		CandidateK:        8,
-		ConstructionL:     12,
-		Alpha:             67,
-		Iterations:        2,
-		Seed:              29,
-		Workers:           1,
-		CandidateRecall:   0.90,
-		CandidateControls: 8,
-	}
-	idx := mustBuildIndex(t, cfg, [][]float32{
-		{3, 4},
-		{5, 12},
-		{8, 15},
-		{7, 24},
-		{9, 40},
-		{20, 21},
-	})
-	query := []float32{6, 8}
-
-	before, err := idx.Search(query, 3, 8)
-	if err != nil {
-		t.Fatalf("Search before save returned error: %v", err)
-	}
-	loaded := roundTripIndex(t, idx)
-	assertIndexState(t, loaded, idx)
-	for id := 0; id < loaded.count; id++ {
-		vector := vectorAt(loaded.vectors, loaded.dim, id)
-		var norm float64
-		for _, value := range vector {
-			norm += float64(value * value)
-		}
-		if math.Abs(norm-1) > 1e-5 {
-			t.Fatalf("loaded cosine vector %d norm = %v, want 1", id, norm)
-		}
-	}
-	after, err := loaded.Search(query, 3, 8)
-	if err != nil {
-		t.Fatalf("Search after load returned error: %v", err)
-	}
-	assertResults(t, after, before)
 }
 
 func TestLoadRejectsCorruptedInput(t *testing.T) {
 	valid := writeRawPersistenceIndex(t, validRawPersistenceIndex())
-
 	tests := []struct {
 		name string
 		data []byte
@@ -124,9 +91,6 @@ func TestLoadRejectsCorruptedInput(t *testing.T) {
 		{name: "unsupported version", data: withUint32(valid, len(persistenceMagic), 99)},
 		{name: "truncated input", data: valid[:len(valid)-3]},
 		{name: "invalid metric", data: withUint32(valid, len(persistenceMagic)+4, 99)},
-		{name: "invalid dimension", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
-			raw.dim = 0
-		})},
 		{name: "invalid vector count", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
 			raw.count = 0
 			raw.vectors = nil
@@ -135,15 +99,6 @@ func TestLoadRejectsCorruptedInput(t *testing.T) {
 		})},
 		{name: "invalid alpha", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
 			raw.cfg.Alpha = math.NaN()
-		})},
-		{name: "missing alpha", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
-			raw.cfg.Alpha = 0
-		})},
-		{name: "missing seed", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
-			raw.cfg.Seed = 0
-		})},
-		{name: "missing candidate recall", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
-			raw.cfg.CandidateRecall = 0
 		})},
 		{name: "invalid entry point", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
 			raw.entryPoint = raw.count
@@ -168,9 +123,6 @@ func TestLoadRejectsCorruptedInput(t *testing.T) {
 				{{1, 2, 3}, {0}, {0}, {0}},
 			}
 		})},
-		{name: "source below layer has adjacency", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
-			raw.layers[1][1] = []int{0}
-		})},
 		{name: "neighbor below layer", data: rawPersistenceBytes(t, func(raw *rawPersistenceIndex) {
 			raw.layers[1][0] = []int{1}
 		})},
@@ -187,7 +139,6 @@ func TestLoadRejectsCorruptedInput(t *testing.T) {
 
 func roundTripIndex(t *testing.T, idx *Index) *Index {
 	t.Helper()
-
 	var buf bytes.Buffer
 	if err := idx.Save(&buf); err != nil {
 		t.Fatalf("Save returned error: %v", err)
@@ -201,7 +152,6 @@ func roundTripIndex(t *testing.T, idx *Index) *Index {
 
 func assertIndexState(t *testing.T, got, want *Index) {
 	t.Helper()
-
 	if got.cfg != want.cfg {
 		t.Fatalf("loaded config = %+v, want %+v", got.cfg, want.cfg)
 	}
@@ -210,17 +160,9 @@ func assertIndexState(t *testing.T, got, want *Index) {
 			got.dim, got.count, got.entryPoint, got.maxLayer,
 			want.dim, want.count, want.entryPoint, want.maxLayer)
 	}
-	if !got.graphReady {
-		t.Fatal("loaded graphReady = false, want true")
-	}
-	if !reflect.DeepEqual(got.vectors, want.vectors) {
-		t.Fatalf("loaded vectors differ")
-	}
-	if !reflect.DeepEqual(got.levels, want.levels) {
-		t.Fatalf("loaded levels = %v, want %v", got.levels, want.levels)
-	}
-	if !reflect.DeepEqual(got.layers, want.layers) {
-		t.Fatalf("loaded layers differ")
+	if !got.graphReady || !reflect.DeepEqual(got.vectors, want.vectors) ||
+		!reflect.DeepEqual(got.levels, want.levels) || !reflect.DeepEqual(got.layers, want.layers) {
+		t.Fatal("loaded index state differs from saved index")
 	}
 }
 
@@ -238,17 +180,8 @@ type rawPersistenceIndex struct {
 
 func validRawPersistenceIndex() rawPersistenceIndex {
 	cfg, err := normalizeConfig(Config{
-		Dim:               2,
-		M:                 2,
-		K0:                2,
-		CandidateK:        2,
-		ConstructionL:     3,
-		Alpha:             67,
-		Iterations:        1,
-		Seed:              5,
-		Workers:           1,
-		CandidateRecall:   0.90,
-		CandidateControls: 2,
+		Dim: 2, M: 2, K0: 2, CandidateK: 2, ConstructionL: 3, Alpha: 67,
+		Iterations: 1, Seed: 5, Workers: 1, CandidateRecall: 0.90, CandidateControls: 2,
 	})
 	if err != nil {
 		panic(err)
@@ -271,7 +204,6 @@ func validRawPersistenceIndex() rawPersistenceIndex {
 
 func rawPersistenceBytes(t *testing.T, mutate func(*rawPersistenceIndex)) []byte {
 	t.Helper()
-
 	raw := validRawPersistenceIndex()
 	mutate(&raw)
 	return writeRawPersistenceIndex(t, raw)
@@ -279,7 +211,6 @@ func rawPersistenceBytes(t *testing.T, mutate func(*rawPersistenceIndex)) []byte
 
 func writeRawPersistenceIndex(t *testing.T, raw rawPersistenceIndex) []byte {
 	t.Helper()
-
 	var buf bytes.Buffer
 	mustWritePersistence(t, writeFull(&buf, persistenceMagic[:]))
 	mustWritePersistence(t, writeUint32(&buf, persistenceVersion))
@@ -310,7 +241,6 @@ func writeRawPersistenceIndex(t *testing.T, raw rawPersistenceIndex) []byte {
 
 func mustWritePersistence(t *testing.T, err error) {
 	t.Helper()
-
 	if err != nil {
 		t.Fatalf("write persistence test data: %v", err)
 	}

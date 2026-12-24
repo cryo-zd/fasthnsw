@@ -214,12 +214,6 @@ type candidateIDCollector struct {
 	ids   []int
 }
 
-func newCandidateIDCollector(count int, capacity int) candidateIDCollector {
-	collector := candidateIDCollector{}
-	collector.reserve(count, capacity)
-	return collector
-}
-
 func makeCandidateIDCollectors(workers int, count int, capacity int) []candidateIDCollector {
 	collectors := make([]candidateIDCollector, workers)
 	for i := range collectors {

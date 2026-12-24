@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cryo-zd/fasthnsw"
+	"github.com/cryo-zd/fasthnsw/internal/baseline"
 	"github.com/cryo-zd/fasthnsw/internal/core"
 	"github.com/cryo-zd/fasthnsw/internal/eval"
 )
@@ -211,7 +212,7 @@ func buildValidationIndex(vectors [][]float32, cfg fasthnsw.Config, algorithm Va
 		}
 		return idx, nil
 	case AlgorithmHNSW:
-		return core.BuildStandardHNSWForBenchmark(core.Config(cfg), vectors)
+		return baseline.Build(cfg, vectors)
 	default:
 		return nil, fmt.Errorf("unsupported validation algorithm %q", algorithm)
 	}

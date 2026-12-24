@@ -61,7 +61,7 @@ func (idx *Index) AddVector(vector []float32) (int, error) {
 	idx.count = oldCount + 1
 	idx.levels = append(idx.levels, level)
 	idx.expandLayersForNewNode(level)
-	if err := idx.insertStandardHNSWNode(oldCount, level, effectiveStandardEfConstruction(idx.cfg), &graphSearchScratch{}); err != nil {
+	if err := idx.insertIncrementalNode(oldCount, level, effectiveIncrementalEfConstruction(idx.cfg), &idx.insertScratch); err != nil {
 		idx.graphReady = false
 		idx.levelSampler = nil
 		return -1, err
@@ -112,80 +112,16 @@ func (idx *Index) expandLayersForNewNode(level int) {
 	}
 }
 
-// BuildStandardHNSWForBenchmark builds a standard incremental HNSW index for
-// internal algorithm comparisons. It lives in core because it reuses the
-// unexported graph-search and scratch machinery; it is not exposed by the
-// public facade package, where Index.Build remains the FastHNSW path.
-func BuildStandardHNSWForBenchmark(cfg Config, vectors [][]float32) (*Index, error) {
-	cfg = standardHNSWComparableConfig(cfg)
-	idx, err := New(cfg)
-	if err != nil {
-		return nil, err
-	}
-	if err := idx.loadVectors(vectors); err != nil {
-		return nil, err
-	}
-	if err := idx.buildStandardHNSWGraph(); err != nil {
-		idx.resetSearchableGraph()
-		return nil, err
-	}
-	return idx, nil
-}
-
-func standardHNSWComparableConfig(cfg Config) Config {
-	constructionL := cfg.ConstructionL
-	if constructionL == 0 {
-		constructionL = cfg.EfConstruction
-	}
-	if constructionL > 0 && cfg.CandidateK > constructionL {
-		// CandidateK is FastHNSW-specific. Standard HNSW only needs
-		// efConstruction, so internal baseline callers should not have to tune
-		// unrelated FastHNSW candidate fields to run a fair comparison.
-		cfg.CandidateK = constructionL
-	}
-	return cfg
-}
-
-// buildStandardHNSWGraph implements the original incremental HNSW insertion
-// algorithm. Nodes are inserted in input-id order, upper layers use greedy
-// ef=1 descent, and construction layers use efConstruction search followed by
-// Algorithm 4's neighbor-selection heuristic.
-func (idx *Index) buildStandardHNSWGraph() error {
-	if idx.count == 0 {
-		return fmt.Errorf("fasthnsw: vectors must not be empty")
-	}
-
-	levels := assignLevels(idx.count, idx.cfg.M, idx.cfg.Seed)
-	maxAllocatedLayer := maxAssignedLayer(levels)
-	layers := make([][][]int, maxAllocatedLayer+1)
-	for layer := range layers {
-		layers[layer] = make([][]int, idx.count)
-	}
-
-	idx.levels = levels
-	idx.layers = layers
-	idx.entryPoint = 0
-	idx.maxLayer = levels[0]
-	idx.graphReady = true
-	idx.levelSampler = nil
-
-	efConstruction := effectiveStandardEfConstruction(idx.cfg)
-	var scratch graphSearchScratch
-	for nodeID := 1; nodeID < idx.count; nodeID++ {
-		if err := idx.insertStandardHNSWNode(nodeID, levels[nodeID], efConstruction, &scratch); err != nil {
-			idx.graphReady = false
-			return err
-		}
-	}
-	idx.graphReady = true
-	return nil
-}
-
-func effectiveStandardEfConstruction(cfg Config) int {
+// effectiveIncrementalEfConstruction keeps the incremental HNSW search width
+// at least as wide as the layer degree bound.
+func effectiveIncrementalEfConstruction(cfg Config) int {
 	return max(cfg.ConstructionL, cfg.M)
 }
 
-func (idx *Index) insertStandardHNSWNode(nodeID int, nodeLevel int, efConstruction int, scratch *graphSearchScratch) error {
+// insertIncrementalNode implements standard HNSW insertion for one node: greedy
+// descent above the node's level, then efConstruction search and Algorithm 4
+// neighbor selection on each layer at or below it.
+func (idx *Index) insertIncrementalNode(nodeID int, nodeLevel int, efConstruction int, scratch *graphSearchScratch) error {
 	if nodeID == 0 {
 		return nil
 	}
@@ -213,11 +149,11 @@ func (idx *Index) insertStandardHNSWNode(nodeID int, nodeLevel int, efConstructi
 	minLayer := min(nodeLevel, oldMaxLayer)
 	for layer := minLayer; layer >= 0; layer-- {
 		candidates := graphSearchLayerFromEntries(idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, currentEntries, query, efConstruction, scratch)
-		selected, err := selectStandardHNSWNeighbors(nodeID, candidates, layerMaxDegree(idx.cfg, layer), idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, false, false)
+		selected, err := selectIncrementalNeighbors(nodeID, candidates, layerMaxDegree(idx.cfg, layer), idx.layers[layer], idx.vectors, idx.dim, idx.cfg.Metric, false, false)
 		if err != nil {
 			return err
 		}
-		if err := connectStandardHNSWNeighbors(idx.layers[layer], nodeID, selected, layerMaxDegree(idx.cfg, layer), idx.vectors, idx.dim, idx.cfg.Metric); err != nil {
+		if err := connectIncrementalNeighbors(idx.layers[layer], nodeID, selected, layerMaxDegree(idx.cfg, layer), idx.vectors, idx.dim, idx.cfg.Metric); err != nil {
 			return err
 		}
 		if len(candidates) > 0 {
@@ -232,7 +168,7 @@ func (idx *Index) insertStandardHNSWNode(nodeID int, nodeLevel int, efConstructi
 	return nil
 }
 
-func connectStandardHNSWNeighbors(adjacency [][]int, sourceID int, neighbors []int, maxDegree int, vectors []float32, dim int, metric Metric) error {
+func connectIncrementalNeighbors(adjacency [][]int, sourceID int, neighbors []int, maxDegree int, vectors []float32, dim int, metric Metric) error {
 	adjacency[sourceID] = append(adjacency[sourceID][:0], neighbors...)
 	for _, neighborID := range neighbors {
 		if neighborID < 0 || neighborID >= len(adjacency) {
@@ -241,7 +177,7 @@ func connectStandardHNSWNeighbors(adjacency [][]int, sourceID int, neighbors []i
 		adjacency[neighborID] = appendUniqueInt(adjacency[neighborID], sourceID)
 		if len(adjacency[neighborID]) > maxDegree {
 			candidates := resultsFromNeighborIDs(neighborID, adjacency[neighborID], vectors, dim, metric)
-			shrunk, err := selectStandardHNSWNeighbors(neighborID, candidates, maxDegree, adjacency, vectors, dim, metric, false, false)
+			shrunk, err := selectIncrementalNeighbors(neighborID, candidates, maxDegree, adjacency, vectors, dim, metric, false, false)
 			if err != nil {
 				return err
 			}
@@ -251,16 +187,15 @@ func connectStandardHNSWNeighbors(adjacency [][]int, sourceID int, neighbors []i
 	return nil
 }
 
-// selectStandardHNSWNeighbors implements Algorithm 4
-// SELECT-NEIGHBORS-HEURISTIC. The default baseline passes false for
-// extendCandidates and keepPrunedConnections, matching the paper's core
-// diversity heuristic without hnswlib-specific engineering extensions.
-func selectStandardHNSWNeighbors(sourceID int, candidates []Result, maxDegree int, adjacency [][]int, vectors []float32, dim int, metric Metric, extendCandidates bool, keepPrunedConnections bool) ([]int, error) {
+// selectIncrementalNeighbors implements Algorithm 4 SELECT-NEIGHBORS-HEURISTIC.
+// AddVector passes false for extendCandidates and keepPrunedConnections,
+// matching the paper's core diversity heuristic without hnswlib extensions.
+func selectIncrementalNeighbors(sourceID int, candidates []Result, maxDegree int, adjacency [][]int, vectors []float32, dim int, metric Metric, extendCandidates bool, keepPrunedConnections bool) ([]int, error) {
 	if maxDegree <= 0 {
 		return nil, fmt.Errorf("fasthnsw: maxDegree must be positive")
 	}
 
-	candidateList, err := normalizeStandardHNSWCandidates(sourceID, candidates, adjacency, vectors, dim, metric, extendCandidates)
+	candidateList, err := normalizeIncrementalCandidates(sourceID, candidates, adjacency, vectors, dim, metric, extendCandidates)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +233,7 @@ func selectStandardHNSWNeighbors(sourceID int, candidates []Result, maxDegree in
 	return resultIDs(selected), nil
 }
 
-func normalizeStandardHNSWCandidates(sourceID int, candidates []Result, adjacency [][]int, vectors []float32, dim int, metric Metric, extendCandidates bool) ([]Result, error) {
+func normalizeIncrementalCandidates(sourceID int, candidates []Result, adjacency [][]int, vectors []float32, dim int, metric Metric, extendCandidates bool) ([]Result, error) {
 	count := len(vectors) / dim
 	seen := make(map[int]Result, len(candidates))
 	add := func(id int) error {

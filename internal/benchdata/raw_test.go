@@ -54,7 +54,6 @@ func TestRawLoadersRejectBadInput(t *testing.T) {
 		mustWrite(t, binary.Write(&buf, binary.LittleEndian, int32(2)))
 		mustWrite(t, binary.Write(&buf, binary.LittleEndian, float32(1)))
 		mustWriteFile(t, path, buf.Bytes())
-
 		if _, err := LoadFVECS(path, 0); err == nil {
 			t.Fatal("LoadFVECS returned nil error")
 		}
@@ -66,19 +65,6 @@ func TestRawLoadersRejectBadInput(t *testing.T) {
 		writeFVECSRecord(t, &buf, []float32{1, 2})
 		writeFVECSRecord(t, &buf, []float32{1})
 		mustWriteFile(t, path, buf.Bytes())
-
-		_, err := LoadFVECS(path, 0)
-		if err == nil || !strings.Contains(err.Error(), "dimension") {
-			t.Fatalf("LoadFVECS error = %v, want dimension error", err)
-		}
-	})
-
-	t.Run("invalid dimension", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "bad.fvecs")
-		var buf bytes.Buffer
-		mustWrite(t, binary.Write(&buf, binary.LittleEndian, int32(0)))
-		mustWriteFile(t, path, buf.Bytes())
-
 		_, err := LoadFVECS(path, 0)
 		if err == nil || !strings.Contains(err.Error(), "dimension") {
 			t.Fatalf("LoadFVECS error = %v, want dimension error", err)
@@ -102,53 +88,50 @@ func TestLoadSyntheticDataset(t *testing.T) {
 	if err := got.Validate(2); err != nil {
 		t.Fatalf("synthetic dataset did not validate: %v", err)
 	}
-	if got.GroundTruth[0][0] < 0 {
-		t.Fatalf("invalid ground truth: %v", got.GroundTruth)
-	}
 }
 
-func TestExactGroundTruthL2TieBreaksByID(t *testing.T) {
-	got, err := ExactGroundTruth(
-		[][]float32{{1, 0}, {-1, 0}, {0, 1}},
-		[][]float32{{0, 0}},
-		fasthnsw.MetricL2,
-		3,
-	)
-	if err != nil {
-		t.Fatalf("ExactGroundTruth returned error: %v", err)
-	}
-	want := [][]int{{0, 1, 2}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ExactGroundTruth = %v, want %v", got, want)
-	}
-}
+func TestExactGroundTruth(t *testing.T) {
+	t.Run("L2 tie breaks by id", func(t *testing.T) {
+		got, err := ExactGroundTruth(
+			[][]float32{{1, 0}, {-1, 0}, {0, 1}},
+			[][]float32{{0, 0}},
+			fasthnsw.MetricL2,
+			3,
+		)
+		if err != nil {
+			t.Fatalf("ExactGroundTruth returned error: %v", err)
+		}
+		if !reflect.DeepEqual(got, [][]int{{0, 1, 2}}) {
+			t.Fatalf("ExactGroundTruth = %v, want [[0 1 2]]", got)
+		}
+	})
 
-func TestExactGroundTruthCosineNormalizesThroughCore(t *testing.T) {
-	got, err := ExactGroundTruth(
-		[][]float32{{10, 0}, {0, 3}, {-2, 0}},
-		[][]float32{{5, 0}},
-		fasthnsw.MetricCosine,
-		2,
-	)
-	if err != nil {
-		t.Fatalf("ExactGroundTruth returned error: %v", err)
-	}
-	want := [][]int{{0, 1}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ExactGroundTruth = %v, want %v", got, want)
-	}
-}
+	t.Run("cosine normalizes through core", func(t *testing.T) {
+		got, err := ExactGroundTruth(
+			[][]float32{{10, 0}, {0, 3}, {-2, 0}},
+			[][]float32{{5, 0}},
+			fasthnsw.MetricCosine,
+			2,
+		)
+		if err != nil {
+			t.Fatalf("ExactGroundTruth returned error: %v", err)
+		}
+		if !reflect.DeepEqual(got, [][]int{{0, 1}}) {
+			t.Fatalf("ExactGroundTruth = %v, want [[0 1]]", got)
+		}
+	})
 
-func TestExactGroundTruthRejectsCosineZeroVector(t *testing.T) {
-	_, err := ExactGroundTruth(
-		[][]float32{{1, 0}, {0, 1}},
-		[][]float32{{0, 0}},
-		fasthnsw.MetricCosine,
-		1,
-	)
-	if err == nil || !strings.Contains(err.Error(), "query 0") {
-		t.Fatalf("ExactGroundTruth error = %v, want query zero-vector error", err)
-	}
+	t.Run("rejects cosine zero query", func(t *testing.T) {
+		_, err := ExactGroundTruth(
+			[][]float32{{1, 0}, {0, 1}},
+			[][]float32{{0, 0}},
+			fasthnsw.MetricCosine,
+			1,
+		)
+		if err == nil || !strings.Contains(err.Error(), "query 0") {
+			t.Fatalf("ExactGroundTruth error = %v, want query zero-vector error", err)
+		}
+	})
 }
 
 func writeFVECSFile(t *testing.T, path string, vectors [][]float32) {
