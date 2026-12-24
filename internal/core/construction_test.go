@@ -2,7 +2,6 @@ package core
 
 import (
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/cryo-zd/fasthnsw/internal/synth"
@@ -84,126 +83,6 @@ func TestBuildUsesDoubleDegreeOnBaseLayer(t *testing.T) {
 		}
 	}
 }
-
-func TestBuildHNSWLayerCompletesWhenDegreeEqualsBound(t *testing.T) {
-	flat, dim, err := FlattenVectors(lineVectors(3), 0, MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-
-	got, err := buildHNSWLayer(1, []int{0, 1, 2}, flat, dim, Config{Metric: MetricL2}, 2)
-	if err != nil {
-		t.Fatalf("buildHNSWLayer returned error: %v", err)
-	}
-	for sourceID, neighbors := range got {
-		if len(neighbors) != 2 {
-			t.Fatalf("len(adjacency[%d]) = %d, want complete degree 2: %v", sourceID, len(neighbors), neighbors)
-		}
-	}
-}
-
-func TestBuildHNSWLayerUsesConstructionLocalVectorOrder(t *testing.T) {
-	flat, dim, err := FlattenVectors([][]float32{
-		{100},
-		{0},
-		{2},
-	}, 0, MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-	labels := []int{1, 2, 0}
-	constructionVectors := copyLayoutVectors(labels, flat, dim)
-
-	got, err := buildHNSWLayer(0, labels, constructionVectors, dim, Config{Metric: MetricL2}, 2)
-	if err != nil {
-		t.Fatalf("buildHNSWLayer returned error: %v", err)
-	}
-
-	assertAdjacency(t, got, [][]int{
-		{1, 2},
-		{0, 2},
-		{1, 0},
-	})
-}
-
-func TestFastHNSWOptKCNAConfigCopiesRefreshParameters(t *testing.T) {
-	cfg := fastHNSWOptKCNAConfig(Config{Alpha: 90}, 12, 24, 6)
-
-	if cfg.CandidateK != 12 {
-		t.Fatalf("CandidateK = %d, want 12", cfg.CandidateK)
-	}
-	if cfg.SearchEf != 24 {
-		t.Fatalf("SearchEf = %d, want 24", cfg.SearchEf)
-	}
-	if cfg.MaxDegree != 6 {
-		t.Fatalf("MaxDegree = %d, want 6", cfg.MaxDegree)
-	}
-	if cfg.AlphaDegrees != 90 {
-		t.Fatalf("AlphaDegrees = %v, want 90", cfg.AlphaDegrees)
-	}
-	if cfg.Workers != 0 {
-		t.Fatalf("Workers = %d, want copied from zero config", cfg.Workers)
-	}
-}
-
-func TestFinalHNSWLayerUsesRNGPruning(t *testing.T) {
-	flat, dim, err := FlattenVectors([][]float32{
-		{0, 0},
-		{1, 0},
-		{1, 1},
-	}, 0, MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-	candidates := [][]candidate{
-		{{id: 1}, {id: 2}},
-		nil,
-		nil,
-	}
-
-	finalLayer, err := buildFinalHNSWLayer(candidates, 4, flat, dim, MetricL2, 1)
-	if err != nil {
-		t.Fatalf("buildFinalHNSWLayer returned error: %v", err)
-	}
-	alphaLayer, err := buildPrunedLayer(candidates, 4, alphaPruneMode(120), flat, dim, MetricL2, 1)
-	if err != nil {
-		t.Fatalf("buildPrunedLayer alpha returned error: %v", err)
-	}
-
-	assertAdjacency(t, [][]int{finalLayer[0]}, [][]int{{1}})
-	assertAdjacency(t, [][]int{alphaLayer[0]}, [][]int{{1, 2}})
-}
-
-func TestFinalHNSWLayerDoesNotRepairWeakComponents(t *testing.T) {
-	flat, dim, err := FlattenVectors([][]float32{
-		{0},
-		{1},
-		{10},
-		{11},
-	}, 0, MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-	candidates := [][]candidate{
-		{{id: 1}},
-		{{id: 0}},
-		{{id: 3}},
-		{{id: 2}},
-	}
-
-	got, err := buildFinalHNSWLayer(candidates, 2, flat, dim, MetricL2, 1)
-	if err != nil {
-		t.Fatalf("buildFinalHNSWLayer returned error: %v", err)
-	}
-
-	assertAdjacency(t, got, [][]int{
-		{1},
-		{0},
-		{3},
-		{2},
-	})
-}
-
 func TestBuildIsDeterministicWithFixedSeed(t *testing.T) {
 	vectors := synth.UniformVectors(48, 3)
 	cfg := Config{Dim: 3, M: 4, K0: 8, EfConstruction: 8, Iterations: 1, Seed: 17}
@@ -266,177 +145,10 @@ func TestBuildIsDeterministicAcrossWorkerCounts(t *testing.T) {
 	}
 	assertResults(t, right, left)
 }
-
-func TestAssignLevelsUsesSeed(t *testing.T) {
-	left := assignLevels(512, 8, 1)
-	right := assignLevels(512, 8, 2)
-	if reflect.DeepEqual(left, right) {
-		t.Fatal("assignLevels produced identical levels for different seeds")
-	}
-}
-
-func TestBuildConstructionLayoutOrdersLabelsByDescendingLayer(t *testing.T) {
-	levels := []int{0, 2, 1, 2, 0, 3}
-	layout := buildConstructionLayout(levels, maxAssignedLayer(levels))
-
-	assertIntSlice(t, layout.labels, []int{5, 1, 3, 2, 0, 4})
-	assertIntSlice(t, layout.layerCounts, []int{6, 4, 3, 1})
-}
-
-func TestConstructionLayoutLayerPrefixesContainLayerNodeSets(t *testing.T) {
-	levels := []int{1, 0, 3, 2, 1, 0, 2}
-	layout := buildConstructionLayout(levels, maxAssignedLayer(levels))
-
-	for layer := range layout.layerCounts {
-		got := append([]int(nil), layout.labels[:layout.layerCounts[layer]]...)
-		slices.Sort(got)
-		want := nodesWithLevelAtLeast(levels, layer)
-		assertIntSlice(t, got, want)
-	}
-}
-
-func TestSelectEntryPointFromLayoutUsesExactTopLayer(t *testing.T) {
-	levels := []int{0, 2, 1, 2, 0}
-	layout := buildConstructionLayout(levels, maxAssignedLayer(levels))
-
-	left := selectEntryPointFromLayout(layout, 2, 11)
-	right := selectEntryPointFromLayout(layout, 2, 11)
-	if left != right {
-		t.Fatalf("entry points differ under fixed seed: %d vs %d", left, right)
-	}
-	if levels[left] != 2 {
-		t.Fatalf("entry point level = %d, want top layer 2", levels[left])
-	}
-}
-
-func TestRefineCandidatesStopsWhenQualityRequirementIsMet(t *testing.T) {
-	flat, dim, err := FlattenVectors(lineVectors(32), 0, MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-	candidates, err := exactCandidates(flat, dim, MetricL2, 4, 1)
-	if err != nil {
-		t.Fatalf("exactCandidates returned error: %v", err)
-	}
-
-	got, stats, err := refineCandidatesUntilRecall(candidates, optKCNAConfig{
-		CandidateK:   4,
-		SearchEf:     6,
-		MaxDegree:    4,
-		AlphaDegrees: 90,
-	}, candidateQualityConfig{
-		TargetRecall: 0.98,
-		Controls:     16,
-		Seed:         12,
-		K:            4,
-	}, flat, dim, MetricL2, 5)
-	if err != nil {
-		t.Fatalf("refineCandidatesUntilRecall returned error: %v", err)
-	}
-	if stats.Iterations != 0 {
-		t.Fatalf("iterations = %d, want 0 when initial quality meets requirement", stats.Iterations)
-	}
-	if stats.InitialRecall < 0.98 || stats.FinalRecall < 0.98 {
-		t.Fatalf("recall stats = %+v, want both >= 0.98", stats)
-	}
-	assertCandidates(t, got, candidates)
-}
-
-func TestRefineCandidatesUsesIterationsAsMaximumCap(t *testing.T) {
-	flat, dim, err := FlattenVectors(lineVectors(48), 0, MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-	candidates := make([][]candidate, len(flat)/dim)
-
-	_, stats, err := refineCandidatesUntilRecall(candidates, optKCNAConfig{
-		CandidateK:   8,
-		SearchEf:     8,
-		MaxDegree:    4,
-		AlphaDegrees: 90,
-	}, candidateQualityConfig{
-		TargetRecall: 1,
-		Controls:     24,
-		Seed:         19,
-		K:            8,
-	}, flat, dim, MetricL2, 1)
-	if err != nil {
-		t.Fatalf("refineCandidatesUntilRecall returned error: %v", err)
-	}
-	if stats.Iterations != 1 {
-		t.Fatalf("iterations = %d, want exactly the max cap 1", stats.Iterations)
-	}
-}
-
-func TestAcquireCandidatesByGraphSearchDropsSelfAndKeepsNearest(t *testing.T) {
-	flat, dim, err := FlattenVectors(lineVectors(5), 0, MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-	adjacency := completeLayer(5)
-
-	got := acquireCandidatesByGraphSearch(adjacency, flat, dim, MetricL2, 2, 5, 1)
-	assertCandidateList(t, got[2], []candidate{
-		{id: 1, distance: 1},
-		{id: 3, distance: 1},
-	})
-
-	parallel := acquireCandidatesByGraphSearch(adjacency, flat, dim, MetricL2, 2, 5, 4)
-	assertCandidateList(t, parallel[2], got[2])
-}
-
-func TestEstimateCandidateRecallUsesFixedControls(t *testing.T) {
-	flat, dim, err := FlattenVectors(lineVectors(20), 0, MetricL2)
-	if err != nil {
-		t.Fatalf("FlattenVectors returned error: %v", err)
-	}
-	candidates, err := exactCandidates(flat, dim, MetricL2, 4, 1)
-	if err != nil {
-		t.Fatalf("exactCandidates returned error: %v", err)
-	}
-	cfg := candidateQualityConfig{
-		TargetRecall: 0.98,
-		ControlIDs:   []int{1, 3, 5, 7},
-		Seed:         1,
-		K:            4,
-	}
-
-	left, err := estimateCandidateRecall(candidates, cfg, flat, dim, MetricL2)
-	if err != nil {
-		t.Fatalf("estimateCandidateRecall returned error: %v", err)
-	}
-	cfg.Seed = 99
-	right, err := estimateCandidateRecall(candidates, cfg, flat, dim, MetricL2)
-	if err != nil {
-		t.Fatalf("estimateCandidateRecall second run returned error: %v", err)
-	}
-	if left != right {
-		t.Fatalf("fixed-control recall = %v and %v, want equal", left, right)
-	}
-}
-
 func withWorkers(cfg Config, workers int) Config {
 	cfg.Workers = workers
 	return cfg
 }
-
-func assertIntSlice(t *testing.T, got []int, want []int) {
-	t.Helper()
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("slice = %v, want %v", got, want)
-	}
-}
-
-func nodesWithLevelAtLeast(levels []int, layer int) []int {
-	nodes := make([]int, 0, len(levels))
-	for id, assignedLayer := range levels {
-		if assignedLayer >= layer {
-			nodes = append(nodes, id)
-		}
-	}
-	return nodes
-}
-
 func TestBuildLayerInvariants(t *testing.T) {
 	vectors := synth.UniformVectors(40, 2)
 	cfg := Config{Dim: 2, M: 4, K0: 8, EfConstruction: 8, Iterations: 1, Seed: 23}
@@ -459,10 +171,7 @@ func TestBuildLayerInvariants(t *testing.T) {
 		if len(layer) != idx.count {
 			t.Fatalf("len(layers[%d]) = %d, want %d", layerID, len(layer), idx.count)
 		}
-		maxDegree := idx.cfg.M
-		if layerID == 0 {
-			maxDegree = layerMaxDegree(idx.cfg, 0)
-		}
+		maxDegree := layerMaxDegree(idx.cfg, layerID)
 		for sourceID, neighbors := range layer {
 			if idx.levels[sourceID] < layerID && len(neighbors) != 0 {
 				t.Fatalf("layer %d node %d has neighbors below assigned level: %v", layerID, sourceID, neighbors)

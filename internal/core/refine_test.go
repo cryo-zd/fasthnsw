@@ -174,3 +174,109 @@ func TestOptKCNARejectsBadCandidateID(t *testing.T) {
 		t.Fatal("optKCNA returned nil error")
 	}
 }
+
+func TestRefineCandidatesStopsWhenQualityRequirementIsMet(t *testing.T) {
+	flat, dim, err := FlattenVectors(lineVectors(32), 0, MetricL2)
+	if err != nil {
+		t.Fatalf("FlattenVectors returned error: %v", err)
+	}
+	candidates, err := exactCandidates(flat, dim, MetricL2, 4, 1)
+	if err != nil {
+		t.Fatalf("exactCandidates returned error: %v", err)
+	}
+
+	got, stats, err := refineCandidatesUntilRecall(candidates, optKCNAConfig{
+		CandidateK:   4,
+		SearchEf:     6,
+		MaxDegree:    4,
+		AlphaDegrees: 90,
+	}, candidateQualityConfig{
+		TargetRecall: 0.98,
+		Controls:     16,
+		Seed:         12,
+		K:            4,
+	}, flat, dim, MetricL2, 5)
+	if err != nil {
+		t.Fatalf("refineCandidatesUntilRecall returned error: %v", err)
+	}
+	if stats.Iterations != 0 {
+		t.Fatalf("iterations = %d, want 0 when initial quality meets requirement", stats.Iterations)
+	}
+	if stats.InitialRecall < 0.98 || stats.FinalRecall < 0.98 {
+		t.Fatalf("recall stats = %+v, want both >= 0.98", stats)
+	}
+	assertCandidates(t, got, candidates)
+}
+
+func TestRefineCandidatesUsesIterationsAsMaximumCap(t *testing.T) {
+	flat, dim, err := FlattenVectors(lineVectors(48), 0, MetricL2)
+	if err != nil {
+		t.Fatalf("FlattenVectors returned error: %v", err)
+	}
+	candidates := make([][]candidate, len(flat)/dim)
+
+	_, stats, err := refineCandidatesUntilRecall(candidates, optKCNAConfig{
+		CandidateK:   8,
+		SearchEf:     8,
+		MaxDegree:    4,
+		AlphaDegrees: 90,
+	}, candidateQualityConfig{
+		TargetRecall: 1,
+		Controls:     24,
+		Seed:         19,
+		K:            8,
+	}, flat, dim, MetricL2, 1)
+	if err != nil {
+		t.Fatalf("refineCandidatesUntilRecall returned error: %v", err)
+	}
+	if stats.Iterations != 1 {
+		t.Fatalf("iterations = %d, want exactly the max cap 1", stats.Iterations)
+	}
+}
+
+func TestAcquireCandidatesByGraphSearchDropsSelfAndKeepsNearest(t *testing.T) {
+	flat, dim, err := FlattenVectors(lineVectors(5), 0, MetricL2)
+	if err != nil {
+		t.Fatalf("FlattenVectors returned error: %v", err)
+	}
+	adjacency := completeLayer(5)
+
+	got := acquireCandidatesByGraphSearch(adjacency, flat, dim, MetricL2, 2, 5, 1)
+	assertCandidateList(t, got[2], []candidate{
+		{id: 1, distance: 1},
+		{id: 3, distance: 1},
+	})
+
+	parallel := acquireCandidatesByGraphSearch(adjacency, flat, dim, MetricL2, 2, 5, 4)
+	assertCandidateList(t, parallel[2], got[2])
+}
+
+func TestEstimateCandidateRecallUsesFixedControls(t *testing.T) {
+	flat, dim, err := FlattenVectors(lineVectors(20), 0, MetricL2)
+	if err != nil {
+		t.Fatalf("FlattenVectors returned error: %v", err)
+	}
+	candidates, err := exactCandidates(flat, dim, MetricL2, 4, 1)
+	if err != nil {
+		t.Fatalf("exactCandidates returned error: %v", err)
+	}
+	cfg := candidateQualityConfig{
+		TargetRecall: 0.98,
+		ControlIDs:   []int{1, 3, 5, 7},
+		Seed:         1,
+		K:            4,
+	}
+
+	left, err := estimateCandidateRecall(candidates, cfg, flat, dim, MetricL2)
+	if err != nil {
+		t.Fatalf("estimateCandidateRecall returned error: %v", err)
+	}
+	cfg.Seed = 99
+	right, err := estimateCandidateRecall(candidates, cfg, flat, dim, MetricL2)
+	if err != nil {
+		t.Fatalf("estimateCandidateRecall second run returned error: %v", err)
+	}
+	if left != right {
+		t.Fatalf("fixed-control recall = %v and %v, want equal", left, right)
+	}
+}
