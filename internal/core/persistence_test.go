@@ -6,8 +6,6 @@ import (
 	"math"
 	"reflect"
 	"testing"
-
-	"github.com/cryo-zd/fasthnsw/internal/synth"
 )
 
 func TestPersistenceRejectsInvalidUse(t *testing.T) {
@@ -42,7 +40,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 				Alpha: 67, Iterations: 2, Seed: 17, Workers: 1,
 				CandidateRecall: 0.90, CandidateControls: 12,
 			},
-			vectors: synth.UniformVectors(40, 3),
+			vectors: uniformVectors(40, 3),
 			query:   []float32{1.25, 2.5, 3.75},
 			k:       5,
 			ef:      18,

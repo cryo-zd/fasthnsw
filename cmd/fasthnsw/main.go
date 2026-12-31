@@ -22,8 +22,6 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 		err = runBuild(args[1:], stdout)
 	case "query":
 		err = runQuery(args[1:], stdout)
-	case "validate":
-		err = runValidate(args[1:], stdout)
 	case "help", "-help", "--help":
 		printUsage(stdout)
 		return 0
@@ -40,8 +38,7 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: fasthnsw <build|query|validate> [flags]")
+	fmt.Fprintln(w, "usage: fasthnsw <build|query> [flags]")
 	fmt.Fprintln(w, "  build -input vectors.txt -output index.fhnsw [config flags]")
 	fmt.Fprintln(w, "  query -index index.fhnsw -queries queries.txt -k 10 -ef 64")
-	fmt.Fprintln(w, "  validate [-algorithm fasthnsw|hnsw] -dataset clustered|uniform|hdf5|fvecs|bvecs [dataset flags] -k 10 -ef 64")
 }

@@ -1,4 +1,4 @@
-package benchdata
+package main
 
 import (
 	"bufio"
@@ -10,22 +10,20 @@ import (
 	"strings"
 )
 
-// LoadTextVectors reads a simple whitespace-separated vector text file.
-func LoadTextVectors(path string) ([][]float32, error) {
+func loadTextVectors(path string) ([][]float32, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open vector file: %w", err)
 	}
 	defer file.Close()
-	vectors, err := ParseTextVectors(file)
+	vectors, err := parseTextVectors(file)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return vectors, nil
 }
 
-// ParseTextVectors reads one float32 vector per non-empty, non-comment line.
-func ParseTextVectors(r io.Reader) ([][]float32, error) {
+func parseTextVectors(r io.Reader) ([][]float32, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 1024), 1024*1024)
 

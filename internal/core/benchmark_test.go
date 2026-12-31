@@ -6,16 +6,13 @@ import (
 	"runtime"
 	"testing"
 	"time"
-
-	"github.com/cryo-zd/fasthnsw/internal/eval"
-	"github.com/cryo-zd/fasthnsw/internal/synth"
 )
 
 var benchmarkIndexSink *Index
 
 func BenchmarkDistanceL2(b *testing.B) {
-	left := synth.UniformVectors(1, 128)[0]
-	right := synth.UniformQueries(1, 128)[0]
+	left := uniformVectors(1, 128)[0]
+	right := uniformQueries(1, 128)[0]
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -31,10 +28,10 @@ func BenchmarkDistanceL2(b *testing.B) {
 func BenchmarkDistanceCosine(b *testing.B) {
 	left := make([]float32, 128)
 	right := make([]float32, 128)
-	if err := normalizeInto(left, synth.UniformVectors(1, 128)[0]); err != nil {
+	if err := normalizeInto(left, uniformVectors(1, 128)[0]); err != nil {
 		b.Fatalf("normalize left: %v", err)
 	}
-	if err := normalizeInto(right, synth.UniformQueries(1, 128)[0]); err != nil {
+	if err := normalizeInto(right, uniformQueries(1, 128)[0]); err != nil {
 		b.Fatalf("normalize right: %v", err)
 	}
 
@@ -50,7 +47,7 @@ func BenchmarkDistanceCosine(b *testing.B) {
 }
 
 func BenchmarkCandidateAcquisition(b *testing.B) {
-	vectors, dim, err := FlattenVectors(synth.UniformVectors(256, 8), 0, MetricL2)
+	vectors, dim, err := FlattenVectors(uniformVectors(256, 8), 0, MetricL2)
 	if err != nil {
 		b.Fatalf("FlattenVectors returned error: %v", err)
 	}
@@ -65,7 +62,7 @@ func BenchmarkCandidateAcquisition(b *testing.B) {
 }
 
 func BenchmarkLayerConstruction(b *testing.B) {
-	vectors, dim, err := FlattenVectors(synth.UniformVectors(256, 8), 0, MetricL2)
+	vectors, dim, err := FlattenVectors(uniformVectors(256, 8), 0, MetricL2)
 	if err != nil {
 		b.Fatalf("FlattenVectors returned error: %v", err)
 	}
@@ -96,7 +93,7 @@ func BenchmarkLayerConstruction(b *testing.B) {
 }
 
 func BenchmarkBuild(b *testing.B) {
-	vectors := synth.UniformVectors(256, 8)
+	vectors := uniformVectors(256, 8)
 	cfg := Config{Dim: 8, M: 8, K0: 16, CandidateK: 16, ConstructionL: 32, Iterations: 2, Seed: 99, CandidateRecall: 0.90, CandidateControls: 64}
 
 	b.ReportAllocs()
@@ -113,7 +110,7 @@ func BenchmarkBuild(b *testing.B) {
 }
 
 func BenchmarkBuildWorkers(b *testing.B) {
-	vectors := synth.UniformVectors(1024, 16)
+	vectors := uniformVectors(1024, 16)
 	baseCfg := Config{Dim: 16, M: 12, K0: 24, CandidateK: 24, ConstructionL: 48, Iterations: 2, Seed: 101, CandidateRecall: 0.90, CandidateControls: 128}
 
 	for _, tt := range []struct {
@@ -165,7 +162,7 @@ func BenchmarkBuildScale(b *testing.B) {
 }
 
 func BenchmarkBuildProfile(b *testing.B) {
-	vectors := synth.UniformVectors(8192, 32)
+	vectors := uniformVectors(8192, 32)
 	for _, workerCount := range []int{1, 4} {
 		b.Run(fmt.Sprintf("uniform_8192x32/workers%d", workerCount), func(b *testing.B) {
 			cfg := constructionBenchmarkConfig(32, workerCount)
@@ -187,7 +184,7 @@ func BenchmarkBuildProfile(b *testing.B) {
 }
 
 func BenchmarkSearch(b *testing.B) {
-	vectors := synth.UniformVectors(256, 8)
+	vectors := uniformVectors(256, 8)
 	idx, err := New(Config{Dim: 8, M: 8, K0: 16, CandidateK: 16, ConstructionL: 32, Iterations: 2, Seed: 99, CandidateRecall: 0.90, CandidateControls: 64})
 	if err != nil {
 		b.Fatalf("New returned error: %v", err)
@@ -195,7 +192,7 @@ func BenchmarkSearch(b *testing.B) {
 	if err := idx.Build(vectors); err != nil {
 		b.Fatalf("Build returned error: %v", err)
 	}
-	query := synth.UniformQueries(1, 8)[0]
+	query := uniformQueries(1, 8)[0]
 
 	for _, efSearch := range []int{16, 32, 64} {
 		b.Run(fmt.Sprintf("ef%d", efSearch), func(b *testing.B) {
@@ -243,9 +240,9 @@ func (shape constructionBenchmarkShape) dataset() ([][]float32, [][]float32) {
 	const queryCount = 16
 	switch shape.datasetKind {
 	case benchmarkDatasetUniform:
-		return synth.UniformVectors(shape.count, shape.dim), synth.UniformQueries(queryCount, shape.dim)
+		return uniformVectors(shape.count, shape.dim), uniformQueries(queryCount, shape.dim)
 	case benchmarkDatasetClustered:
-		return synth.ClusteredVectors(shape.count, shape.dim, shape.clusters), synth.ClusteredQueries(queryCount, shape.dim, shape.clusters)
+		return clusteredVectors(shape.count, shape.dim, shape.clusters), clusteredQueries(queryCount, shape.dim, shape.clusters)
 	default:
 		panic("fasthnsw: unsupported benchmark dataset kind")
 	}
@@ -310,7 +307,7 @@ func measureConstructionQuality(b *testing.B, build func() (*Index, error), quer
 		if err != nil {
 			b.Fatalf("Search returned error: %v", err)
 		}
-		queryHits, queryTotal := eval.CountHitsAtK(ResultIDs(got, k), ResultIDs(exact, k), k)
+		queryHits, queryTotal := countHitsAtK(ResultIDs(got, k), ResultIDs(exact, k), k)
 		hits += queryHits
 		total += queryTotal
 	}
