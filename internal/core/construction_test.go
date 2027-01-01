@@ -3,8 +3,6 @@ package core
 import (
 	"reflect"
 	"testing"
-
-	"github.com/cryo-zd/fasthnsw/internal/synth"
 )
 
 func TestBuildSearchBasics(t *testing.T) {
@@ -59,7 +57,7 @@ func TestBuildSearchBasics(t *testing.T) {
 }
 
 func TestBuildIsDeterministicWithFixedSeed(t *testing.T) {
-	vectors := synth.UniformVectors(48, 3)
+	vectors := uniformVectors(48, 3)
 	cfg := Config{Dim: 3, M: 4, K0: 8, EfConstruction: 8, Iterations: 1, Seed: 17}
 
 	left := mustBuildIndex(t, cfg, vectors)
@@ -77,7 +75,7 @@ func TestBuildIsDeterministicWithFixedSeed(t *testing.T) {
 }
 
 func TestBuildIsDeterministicAcrossWorkerCounts(t *testing.T) {
-	vectors := synth.UniformVectors(96, 4)
+	vectors := uniformVectors(96, 4)
 	cfg := Config{
 		Dim:               4,
 		M:                 4,
@@ -112,7 +110,7 @@ func TestBuildIsDeterministicAcrossWorkerCounts(t *testing.T) {
 }
 
 func TestBuildSatisfiesGraphInvariants(t *testing.T) {
-	idx := mustBuildIndex(t, Config{Dim: 2, M: 4, K0: 8, EfConstruction: 8, Iterations: 1, Seed: 23}, synth.UniformVectors(40, 2))
+	idx := mustBuildIndex(t, Config{Dim: 2, M: 4, K0: 8, EfConstruction: 8, Iterations: 1, Seed: 23}, uniformVectors(40, 2))
 	if err := validateLayerAdjacency(idx.cfg, idx.levels, idx.layers, idx.count, idx.entryPoint, idx.maxLayer); err != nil {
 		t.Fatalf("built graph is invalid: %v", err)
 	}

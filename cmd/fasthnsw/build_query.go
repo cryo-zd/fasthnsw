@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/cryo-zd/fasthnsw"
-	"github.com/cryo-zd/fasthnsw/internal/benchdata"
 )
 
 func runBuild(args []string, stdout io.Writer) error {
@@ -31,7 +30,7 @@ func runBuild(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	vectors, err := benchdata.LoadTextVectors(*inputPath)
+	vectors, err := loadTextVectors(*inputPath)
 	if err != nil {
 		return err
 	}
@@ -87,7 +86,7 @@ func runQuery(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	queries, err := benchdata.LoadTextVectors(*queriesPath)
+	queries, err := loadTextVectors(*queriesPath)
 	if err != nil {
 		return err
 	}

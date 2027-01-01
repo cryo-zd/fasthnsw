@@ -94,14 +94,3 @@ func parseMetric(value string) (fasthnsw.Metric, error) {
 		return 0, fmt.Errorf("unsupported metric %q", value)
 	}
 }
-
-func metricName(metric fasthnsw.Metric) string {
-	switch metric {
-	case fasthnsw.MetricL2:
-		return "l2"
-	case fasthnsw.MetricCosine:
-		return "cosine"
-	default:
-		return fmt.Sprintf("metric-%d", metric)
-	}
-}

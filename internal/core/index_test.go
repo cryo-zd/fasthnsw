@@ -3,9 +3,6 @@ package core
 import (
 	"errors"
 	"testing"
-
-	"github.com/cryo-zd/fasthnsw/internal/eval"
-	"github.com/cryo-zd/fasthnsw/internal/synth"
 )
 
 func TestBuildInfersDimension(t *testing.T) {
@@ -98,16 +95,16 @@ func TestBuildSearchRecall(t *testing.T) {
 	}{
 		{
 			name:    "clustered",
-			vectors: synth.ClusteredVectors(180, 6, 6),
-			queries: synth.ClusteredQueries(36, 6, 6),
+			vectors: clusteredVectors(180, 6, 6),
+			queries: clusteredQueries(36, 6, 6),
 			dim:     6,
 			ef:      48,
 			min:     0.85,
 		},
 		{
 			name:    "uniform",
-			vectors: synth.UniformVectors(160, 5),
-			queries: synth.UniformQueries(32, 5),
+			vectors: uniformVectors(160, 5),
+			queries: uniformQueries(32, 5),
 			dim:     5,
 			ef:      64,
 			min:     0.70,
@@ -152,7 +149,7 @@ func averageRecallAtK(t *testing.T, idx *Index, queries [][]float32, k int, efSe
 		if err != nil {
 			t.Fatalf("ExactTopK returned error: %v", err)
 		}
-		total += eval.RecallAtK(ResultIDs(got, k), ResultIDs(want, k), k)
+		total += recallAtK(ResultIDs(got, k), ResultIDs(want, k), k)
 	}
 	return total / float64(len(queries))
 }

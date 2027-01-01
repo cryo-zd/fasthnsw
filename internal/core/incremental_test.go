@@ -3,8 +3,6 @@ package core
 import (
 	"reflect"
 	"testing"
-
-	"github.com/cryo-zd/fasthnsw/internal/synth"
 )
 
 func TestAddVectorInitializesEmptyIndex(t *testing.T) {
@@ -82,7 +80,7 @@ func TestAddVectorRejectsInvalidInputWithoutMutation(t *testing.T) {
 
 func TestAddVectorAfterLoadIsDeterministic(t *testing.T) {
 	cfg := Config{Dim: 3, M: 6, K0: 12, CandidateK: 12, ConstructionL: 18, Seed: 17, Workers: 1, CandidateRecall: 0.90, CandidateControls: 12}
-	base := synth.UniformVectors(40, 3)
+	base := uniformVectors(40, 3)
 	addition := []float32{0.125, 0.25, 0.5}
 
 	left := mustBuildIndex(t, cfg, base)
@@ -111,7 +109,7 @@ func TestAddVectorAfterLoadIsDeterministic(t *testing.T) {
 }
 
 func TestAddVectorBuildDegreeBounds(t *testing.T) {
-	idx := mustAddVectorsIndex(t, Config{Dim: 4, M: 4, ConstructionL: 12, Seed: 13}, synth.UniformVectors(160, 4))
+	idx := mustAddVectorsIndex(t, Config{Dim: 4, M: 4, ConstructionL: 12, Seed: 13}, uniformVectors(160, 4))
 	if err := validateLayerAdjacency(idx.cfg, idx.levels, idx.layers, idx.count, idx.entryPoint, idx.maxLayer); err != nil {
 		t.Fatalf("incremental graph is invalid: %v", err)
 	}

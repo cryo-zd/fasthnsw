@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"math/rand"
 	"slices"
-
-	"github.com/cryo-zd/fasthnsw/internal/eval"
 )
 
 // optKCNAConfig controls one OptKCNA candidate-refresh step.
@@ -173,7 +171,7 @@ func estimateCandidateRecall(candidates [][]candidate, cfg candidateQualityConfi
 	parallelForNodes(len(controls), cfg.Workers, func(_ int, controlIndex int) {
 		sourceID := controls[controlIndex]
 		exact := exactCandidatesForNode(vectors, dim, metric, sourceID, min(cfg.K, count-1))
-		sourceHits, sourceTotal := eval.CountHitsAtK(candidateIDs(candidates[sourceID]), candidateIDs(exact), cfg.K)
+		sourceHits, sourceTotal := countHitsAtK(candidateIDs(candidates[sourceID]), candidateIDs(exact), cfg.K)
 		controlHits[controlIndex] = sourceHits
 		controlTotals[controlIndex] = sourceTotal
 	})
@@ -188,6 +186,27 @@ func estimateCandidateRecall(candidates [][]candidate, cfg candidateQualityConfi
 		return 1, nil
 	}
 	return float64(hits) / float64(total), nil
+}
+
+// countHitsAtK counts how many got top-k ids appear in truth top-k ids. The
+// returned total is the number of truth ids considered, which can be smaller
+// than k for tiny candidate sets.
+func countHitsAtK(got []int, truth []int, k int) (hits int, total int) {
+	if k <= 0 {
+		return 0, 0
+	}
+	truthIDs := make(map[int]bool, k)
+	for i := 0; i < k && i < len(truth); i++ {
+		truthIDs[truth[i]] = true
+		total++
+	}
+	limit := min(k, len(got))
+	for i := range limit {
+		if truthIDs[got[i]] {
+			hits++
+		}
+	}
+	return hits, total
 }
 
 func selectCandidateControls(count int, maxControls int, seed int64) []int {
